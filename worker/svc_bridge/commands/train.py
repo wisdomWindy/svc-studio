@@ -287,6 +287,11 @@ def run_train(
         if emit is not None:
             emit(event)
 
+    # 训练启动时是否已有 checkpoint：决定 "load old checkpoint failed" 是「真续训失败」
+    # 还是「首次训练本来就没有 checkpoint」（上游对两种情况都打同一行，不能一律告警）
+    logs_dir = project_path / "logs" / model_dir
+    had_checkpoints = logs_dir.is_dir() and any(logs_dir.glob("G_*.pth"))
+
     # 前置检查：空数据集直接给明确错误，不启动训练进程
     # （否则 DataLoader 会抛 num_samples should be a positive integer, 用户看不懂）
     # 只在真正跑上游训练时检查：注入自定义 train_script 的场景（单元测试）不涉及数据集。
@@ -364,7 +369,7 @@ def run_train(
             if "Traceback (most recent call last)" in line:
                 saw_traceback = True
             # 上游续训失败时只打印这行、然后从零开始：必须让用户看见，而不是悄悄重训
-            if "load old checkpoint failed" in line:
+            if "load old checkpoint failed" in line and had_checkpoints:
                 resumed_from_zero = True
                 send(
                     {

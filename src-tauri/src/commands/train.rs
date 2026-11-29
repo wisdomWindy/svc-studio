@@ -518,8 +518,11 @@ pub(crate) fn train_start_impl(
                 code: None,
                 message: if is_smoke {
                     "开始冒烟训练（最多 100 步，eval_interval=50）"
-                } else {
+                } else if legacy_checkpoints(&root) > 0 {
                     "开始训练（自动加载最新 checkpoint 续训）"
+                } else {
+                    // 没有任何 checkpoint 时说"续训"会误导：这是首次训练，从第 0 步开始
+                    "开始训练（首次训练，从第 0 步开始；之后可从最新 checkpoint 续训）"
                 },
                 data_json: None,
                 ts: &now,

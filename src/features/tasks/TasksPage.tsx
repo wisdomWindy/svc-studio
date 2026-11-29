@@ -223,7 +223,10 @@ export function TasksPage() {
                     {statusLabel(job.status)}
                     {job.errorCode ? ` · ${job.errorCode}` : ""}
                   </td>
-                  <td className="px-3 py-1.5 tabular">{percent(job.progress)}</td>
+                  <td className="px-3 py-1.5 tabular">
+                    {/* 成功完成一律显示 100%：迁移前的老任务进度可能停在 98% */}
+                    {job.status === "succeeded" ? "100%" : percent(job.progress)}
+                  </td>
                   <td className="px-3 py-1.5 tabular text-muted">{formatClock(job.startedAt)}</td>
                   <td className="px-3 py-1.5 text-right">
                     {job.status === "succeeded" && job.type === "inference" && (

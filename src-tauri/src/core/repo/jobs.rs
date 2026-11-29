@@ -77,14 +77,19 @@ pub fn set_status(
     } else {
         current.started_at.as_deref()
     };
+    // 成功结束时把进度补成 100%：worker 的最后一条进度往往是 N-1/N（例如 48/49），
+    // 只改状态不改进度就会出现「已完成 但显示 98%」。
+    let success = matches!(status, "succeeded" | "succeeded_with_errors");
     conn.execute(
-        "UPDATE jobs SET status=?2, error_code=?3, started_at=?4, finished_at=?5 WHERE id=?1",
+        "UPDATE jobs SET status=?2, error_code=?3, started_at=?4, finished_at=?5, \
+         progress=CASE WHEN ?6 THEN 1.0 ELSE progress END WHERE id=?1",
         params![
             id,
             status,
             error_code,
             started,
-            if terminal { Some(now) } else { None }
+            if terminal { Some(now) } else { None },
+            success
         ],
     )?;
     Ok(())
@@ -270,9 +275,12 @@ mod tests {
             assert_eq!(events.len(), 2);
             assert_eq!(events[1].seq, 2);
             assert_eq!(events[1].code.as_deref(), Some("SVC-5001"));
+            // 运行中保留真实进度
+            assert_eq!(get(c, "job_1")?.unwrap().progress, 0.5);
             set_status(c, "job_1", "succeeded", None, &now)?;
             let done = get(c, "job_1")?.unwrap();
-            assert_eq!(done.progress, 0.5);
+            // 成功结束补到 100%（否则任务页会出现「已完成 · 50%」）
+            assert_eq!(done.progress, 1.0);
             assert!(done.finished_at.is_some());
             Ok(())
         })
@@ -306,6 +314,41 @@ mod tests {
             let changed = reconcile(c, &now)?;
             assert_eq!(changed, vec!["job_a".to_string()]);
             assert_eq!(get(c, "job_a")?.unwrap().status, "interrupted");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn success_forces_progress_to_100() {
+        // 回归：preprocess 完成后进度停在 98%（最后一条进度是 48/49），
+        // 任务页出现「已完成 · 98%」这种自相矛盾的显示。
+        let (_d, db) = fixture();
+        db.with(|c| {
+            let now = now_iso();
+            create(c, "job_p", "preprocess", None, "{}", &now)?;
+            set_status(c, "job_p", "running", None, &now)?;
+            set_progress(c, "job_p", 0.98, Some(48), Some(49))?;
+            set_status(c, "job_p", "succeeded", None, &now)?;
+            let done = get(c, "job_p")?.unwrap();
+            assert_eq!(done.status, "succeeded");
+            assert!((done.progress - 1.0).abs() < 1e-9, "成功应补到 100%: {}", done.progress);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn failure_keeps_progress_for_diagnosis() {
+        let (_d, db) = fixture();
+        db.with(|c| {
+            let now = now_iso();
+            create(c, "job_f", "preprocess", None, "{}", &now)?;
+            set_status(c, "job_f", "running", None, &now)?;
+            set_progress(c, "job_f", 0.42, Some(21), Some(50))?;
+            set_status(c, "job_f", "failed", Some("SVC-3001"), &now)?;
+            let done = get(c, "job_f")?.unwrap();
+            assert!((done.progress - 0.42).abs() < 1e-9, "失败应保留进度: {}", done.progress);
             Ok(())
         })
         .unwrap();
