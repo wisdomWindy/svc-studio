@@ -129,6 +129,15 @@ export const backend = {
       "dataset_import",
       { projectId, paths },
     ),
+  /** 清洗模型状态：requested / installed / missing */
+  datasetCleanModelsStatus: (steps: string) =>
+    call<{ requested: string[]; installed: string[]; missing: string[] }>(
+      "dataset_clean_models_status",
+      { steps },
+    ),
+  /** 下载缺失的清洗模型（约 455MB），进度通过 dataset-progress(stage=clean-download) 回传 */
+  datasetCleanModels: (projectId: string, steps: string) =>
+    call<void>("dataset_clean_models", { projectId, steps }),
   datasetPrepare: (projectId: string, separate = true, cleanSteps = "dereverb,deharmony") =>
     call<{ separated: unknown[]; separatedSeconds: number | null; converted: unknown[]; skipped: unknown[]; sliced: unknown[]; resampled: unknown[]; keptCount: number | null; removedCount: number }>(
       "dataset_prepare",

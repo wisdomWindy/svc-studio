@@ -572,7 +572,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(prog="svc_bridge dataset")
-    parser.add_argument("action", choices=["scan", "qc", "slice", "resample", "assert", "convert", "separate", "clean", "finalize", "prune-short", "declick", "prune-quality", "refine", "bandwidth", "singing", "mos"])
+    parser.add_argument("action", choices=["scan", "qc", "slice", "resample", "assert", "convert", "separate", "clean", "ensure-models", "finalize", "prune-short", "declick", "prune-quality", "refine", "bandwidth", "singing", "mos"])
     parser.add_argument("--root", required=True)
     parser.add_argument("--out", default="")
     parser.add_argument("--min-seconds", type=float, default=5.0)
@@ -662,6 +662,47 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .dataset_finalize import finalize_tree
 
         result = finalize_tree(args.root, on_progress=progress("finalize"))
+    elif args.action == "ensure-models":
+        # 只下载清洗模型（供安装面板显示进度），不处理音频
+        from .uvr_clean import ensure_models, parse_steps
+
+        try:
+            steps = parse_steps(args.steps)
+        except ValueError as exc:
+            rpc.emit(
+                "error",
+                code="SVC-3003",
+                message="清洗步骤配置有误",
+                cause=str(exc),
+                retriable=False,
+            )
+            return 1
+
+        def on_event(kind: str, payload: dict) -> None:
+            if kind == "download-start":
+                rpc.emit(
+                    "progress",
+                    stage="clean-download",
+                    step=0,
+                    total=0,
+                    model=payload.get("model"),
+                )
+            elif kind == "download-progress":
+                got = int(payload.get("received") or 0)
+                total = int(payload.get("total") or 0)
+                rpc.emit(
+                    "progress",
+                    stage="clean-download",
+                    # 按 MB 上报，界面上就是「已下载 210/455」
+                    step=got // (1024 * 1024),
+                    total=total // (1024 * 1024),
+                    model=payload.get("model"),
+                )
+
+        result = ensure_models(steps, on_event=on_event)
+        if events:
+            rpc.emit("result", data={"schema": "svcstudio.dataset.ensure-models/1", **result})
+            return 0
     elif args.action == "clean":
         from .uvr_clean import clean_tree, parse_steps
 

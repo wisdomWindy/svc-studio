@@ -723,6 +723,97 @@ fn available_clean_steps() -> Vec<String> {
         .collect()
 }
 
+/// 清洗模型状态：requested（选中的步骤）/ installed（已在磁盘）/ missing（需要下载）。
+#[tauri::command]
+pub fn dataset_clean_models_status(steps: Option<String>) -> AppResult<serde_json::Value> {
+    let requested: Vec<String> = steps
+        .unwrap_or_else(|| "dereverb,deharmony".to_string())
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let installed = available_clean_steps();
+    let missing: Vec<String> = requested
+        .iter()
+        .filter(|s| !installed.contains(s))
+        .cloned()
+        .collect();
+    Ok(serde_json::json!({
+        "requested": requested,
+        "installed": installed,
+        "missing": missing,
+    }))
+}
+
+/// 下载清洗模型（约 455 MB）：流式进度 + 结束事件，界面用 AutoSetupPanel 展示。
+#[tauri::command]
+pub fn dataset_clean_models(
+    app: tauri::AppHandle,
+    state: State<'_, AppPaths>,
+    project_id: String,
+    steps: Option<String>,
+) -> AppResult<()> {
+    use tauri::Emitter;
+
+    let handle = app.clone();
+    let steps = steps.unwrap_or_else(|| "dereverb,deharmony".to_string());
+    let python = crate::commands::settings::python_for_state(&state)?;
+    // 与数据集处理共用同一把锁：下载模型时不应该同时跑分离/切片
+    let guard = state
+        .dataset_lock
+        .clone()
+        .acquire(&project_id, "下载清洗模型")?;
+    let root = project_root(&state, &project_id)?;
+
+    tauri::async_runtime::spawn(async move {
+        let _guard = guard;
+        let dir = dataset_raw(&root);
+        let root_arg = dir.to_string_lossy().to_string();
+        let result = run_streaming(
+            &python,
+            &[
+                "dataset",
+                "ensure-models",
+                "--root",
+                &root_arg,
+                "--steps",
+                &steps,
+            ],
+            &handle,
+            "clean-download",
+            "已下载",
+        )
+        .await;
+        match result {
+            Ok(value) => {
+                handle
+                    .emit(
+                        "dataset-progress",
+                        serde_json::json!({
+                            "stage": "clean-download-done",
+                            "result": value,
+                        }),
+                    )
+                    .ok();
+            }
+            Err(e) => {
+                handle
+                    .emit(
+                        "dataset-progress",
+                        serde_json::json!({
+                            "stage": "clean-download-error",
+                            "code": e.code,
+                            "message": e.message,
+                            "cause": e.cause,
+                        }),
+                    )
+                    .ok();
+            }
+        }
+    });
+    Ok(())
+}
+
 fn write_dataset_state(root: &Path, result: &serde_json::Value, separate: bool) {
     let payload = serde_json::json!({
         "schema": "svcstudio.dataset.state/1",
@@ -845,6 +936,8 @@ async fn run_streaming(
                             "stage": stage_name,
                             "step": step,
                             "total": total,
+                            // 清洗模型下载时带上「正在下哪个模型」，界面据此点亮对应步骤
+                            "model": value.get("model").cloned().unwrap_or(serde_json::Value::Null),
                             "message": if total > 0 {
                                 format!("{label} {step}/{total}")
                             } else {
