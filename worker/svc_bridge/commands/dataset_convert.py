@@ -27,10 +27,20 @@ TARGET_SR = 44100
 
 
 def find_ffmpeg() -> Optional[str]:
+    """按「环境变量 → PATH → 安装目录内置」找 ffmpeg（与 doctor 同一套回落）。"""
     override = os.environ.get("SVCSTUDIO_FFMPEG", "").strip()
     if override and Path(override).is_file():
         return override
-    return shutil.which("ffmpeg")
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    here = Path(__file__).resolve()
+    for up in list(here.parents)[:8]:
+        for rel in ("resources/bin/ffmpeg.exe", "resources/bin/ffmpeg", "bin/ffmpeg.exe"):
+            candidate = up / rel
+            if candidate.is_file():
+                return str(candidate)
+    return None
 
 
 def needs_convert(path: Path) -> bool:

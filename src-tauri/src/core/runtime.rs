@@ -125,11 +125,22 @@ pub fn worker_env(worker_dir: &Path) -> Vec<(String, String)> {
             resolve_upstream_dir().to_string_lossy().to_string(),
         ),
         ("SVCSTUDIO_RUNTIME_KIND".to_string(), "gpu".to_string()),
-        (
-            "SVCSTUDIO_FFMPEG".to_string(),
-            resolve_ffmpeg().to_string_lossy().to_string(),
-        ),
     ]
+    .into_iter()
+    .chain({
+        // 找不到内置 ffmpeg 时不要注入空串：让 worker 继续按 PATH / 安装目录回落，
+        // 而不是把它当成"明确指定为空"。
+        let ffmpeg = resolve_ffmpeg();
+        if ffmpeg.as_os_str().is_empty() {
+            None
+        } else {
+            Some((
+                "SVCSTUDIO_FFMPEG".to_string(),
+                ffmpeg.to_string_lossy().to_string(),
+            ))
+        }
+    })
+    .collect()
 }
 
 fn exe_dir() -> Option<PathBuf> {

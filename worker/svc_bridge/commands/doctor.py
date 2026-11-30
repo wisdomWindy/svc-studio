@@ -190,16 +190,38 @@ def check_gpu() -> Dict[str, Any]:
     )
 
 
+def find_ffmpeg(start: Optional[Path] = None) -> Optional[str]:
+    """按「环境变量 → PATH → 安装目录内置」的顺序找 ffmpeg。
+
+    安装包会把 ffmpeg 放在 `<安装目录>/resources/bin/ffmpeg.exe`，但环境变量
+    只在主进程拉起 worker 时注入；直接调 worker（开发/排障/旧版本）时没有它，
+    旧实现就会误报「找不到 ffmpeg」——实际文件明明在。
+    这里补上向导式回落：从 worker 文件位置向上找 resources/bin。
+    """
+    env = os.environ.get("SVCSTUDIO_FFMPEG", "").strip()
+    if env and Path(env).is_file():
+        return env
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    here = (start or Path(__file__).resolve())
+    for up in list(here.parents)[:8]:
+        for rel in ("resources/bin/ffmpeg.exe", "resources/bin/ffmpeg", "bin/ffmpeg.exe"):
+            candidate = up / rel
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
 def check_ffmpeg() -> Dict[str, Any]:
-    bundled = os.environ.get("SVCSTUDIO_FFMPEG", "").strip()
-    path = bundled if bundled and Path(bundled).is_file() else shutil.which("ffmpeg")
+    path = find_ffmpeg()
     if path:
         return _item("ffmpeg", "pass", "ffmpeg 可用", detail={"path": path})
     return _item(
         "ffmpeg",
         "fail",
         "找不到 ffmpeg",
-        cause="PATH 中没有 ffmpeg",
+        cause="环境变量、PATH、安装目录 resources/bin 都没有 ffmpeg",
         fix="重新运行安装包修复（内置 ffmpeg 丢失），或安装 ffmpeg 并加入 PATH",
         blocking=True,
     )
