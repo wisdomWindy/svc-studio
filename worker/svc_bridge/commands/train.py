@@ -172,6 +172,54 @@ def halve_batch_size(config_path: str, minimum: int = 1) -> Optional[int]:
     os.replace(tmp, path)
     return int(train["batch_size"])
 
+def _list_paths(config_path: Path) -> tuple[str, str]:
+    """读配置里的 (training_files, validation_files)。"""
+    train_rel, val_rel = "filelists/train.txt", "filelists/val.txt"
+    try:
+        cfg = json.loads(config_path.read_text(encoding="utf-8-sig"))
+        data = cfg.get("data") or {}
+        train_rel = data.get("training_files") or train_rel
+        val_rel = data.get("validation_files") or val_rel
+    except Exception:  # noqa: BLE001
+        pass
+    return train_rel, val_rel
+
+
+def ensure_validation_file(project_path: Path, config_path: Path) -> Optional[str]:
+    """验证集为空时用训练集前几条填充，返回提示文案（未处理时返回 None）。
+
+    上游 `train.py` 的 `evaluate()` 在验证集为空时会直接崩：
+        UnboundLocalError: cannot access local variable 'y_hat_mel'
+    因为 eval 循环一次都没跑，`y_hat_mel` 从未赋值。新建项目如果预处理没产出
+    val.txt，训练会在第一次 eval（默认第 50 步）失败。
+    """
+    train_rel, val_rel = _list_paths(config_path)
+    train_path = Path(train_rel)
+    if not train_path.is_absolute():
+        train_path = project_path / train_rel
+    val_path = Path(val_rel)
+    if not val_path.is_absolute():
+        val_path = project_path / val_rel
+
+    if val_path.is_file():
+        existing = [ln for ln in val_path.read_text(encoding="utf-8-sig").splitlines() if ln.strip()]
+        if existing:
+            return None  # 已有验证集，不动
+    if not train_path.is_file():
+        return None
+    lines = [ln for ln in train_path.read_text(encoding="utf-8-sig").splitlines() if ln.strip()]
+    if not lines:
+        return None
+
+    filler = lines[: min(5, len(lines))]
+    val_path.parent.mkdir(parents=True, exist_ok=True)
+    val_path.write_text("\n".join(filler) + "\n", encoding="utf-8")
+    return (
+        f"验证集 {val_rel} 为空，已自动用训练集前 {len(filler)} 条填充"
+        "（上游空验证集会崩在 evaluate）"
+    )
+
+
 def dataset_readiness(project_path: Path, config_path: Path) -> Optional[Dict[str, str]]:
     """训练前置检查：数据集/文件清单为空时给出明确原因，而不是让 DataLoader 抛
     `num_samples should be a positive integer value, but got num_samples=0`。
@@ -326,6 +374,12 @@ def run_train(
         if _emit_result:
             send({"kind": "result", "data": result})
         return result
+
+    # 验证集为空时上游 evaluate() 会崩（UnboundLocalError: y_hat_mel），先补齐再训
+    if train_script is None:
+        val_note = ensure_validation_file(project_path, _cfg)
+        if val_note:
+            send({"kind": "log", "level": "warn", "message": val_note})
 
     send({"kind": "stage", "stage": kind, "message": f"启动训练：{' '.join(argv)}"})
     started = time.time()
