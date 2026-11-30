@@ -1,6 +1,6 @@
 [package]
 name = "svc-studio"
-version = "0.3.34"
+version = "0.3.35"
 description = "SVC Studio - so-vits-svc desktop pipeline"
 authors = ["SVC Studio"]
 edition = "2021"

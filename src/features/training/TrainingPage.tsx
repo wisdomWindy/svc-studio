@@ -33,6 +33,21 @@ export function TrainingPage() {
   // 用「步数」判断是否已登记：模型登记后文件会被复制到 data/models，
   // 路径与 logs/44k 下的 checkpoint 不再一致，按路径比对会永远显示「登记为模型」。
   const [registeredSteps, setRegisteredSteps] = useState<Set<number>>(new Set());
+  // 预训练底座（底模）状态：有底座时训练从第 1 步微调，说话素材也能唱
+  const [baseInfo, setBaseInfo] = useState<{
+    available: boolean;
+    encoder: string;
+    dir: string;
+    gBytes: number;
+    dBytes: number;
+  } | null>(null);
+
+  useEffect(() => {
+    void backend
+      .trainBaseInfo()
+      .then(setBaseInfo)
+      .catch(() => setBaseInfo(null));
+  }, []);
 
   useEffect(() => {
     const tick = () => void backend.gpuBusy().then(setGpuBusy).catch(() => setGpuBusy(false));
@@ -413,6 +428,34 @@ export function TrainingPage() {
 
       <div className="grid gap-3 lg:grid-cols-[1fr_1.2fr]">
         <div className="space-y-3">
+          <div className="rounded-lg border border-line bg-surface p-3.5">
+            <div className="flex items-center justify-between">
+              <div className="text-[13px] font-medium">预训练底座</div>
+              {baseInfo && (
+                <span className={`text-[11px] ${baseInfo.available ? "text-ok" : "text-warn"}`}>
+                  {baseInfo.available ? "已就绪" : "未安装"}
+                </span>
+              )}
+            </div>
+            {baseInfo?.available ? (
+              <>
+                <div className="mt-1 text-[12px]">
+                  {baseInfo.encoder} · {(baseInfo.gBytes + baseInfo.dBytes) / 1024 ** 3 < 1
+                    ? `${Math.round((baseInfo.gBytes + baseInfo.dBytes) / 1024 ** 2)} MB`
+                    : `${((baseInfo.gBytes + baseInfo.dBytes) / 1024 ** 3).toFixed(2)} GB`}
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed text-muted">
+                  logs 为空时会自动从底座开始微调（第 1 步起）：歌唱能力来自底座，你的数据只负责音色。
+                  已有 checkpoint 时不会被覆盖。
+                </p>
+              </>
+            ) : (
+              <p className="mt-1 text-[11px] leading-relaxed text-warn">
+                没有底座时将从零训练：说话素材训不出唱歌能力。把底模放进
+                「数据目录\pretrain\sovits44k\vec768l12\」（G_0.pth + D_0.pth）。
+              </p>
+            )}
+          </div>
           <div className="rounded-lg border border-line bg-surface p-3.5">
             <div className="text-[13px] font-medium">显存推荐</div>
             {recommend ? (

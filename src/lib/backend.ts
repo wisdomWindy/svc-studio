@@ -193,6 +193,11 @@ export const backend = {
     call<string>("train_start", { projectId, smoke, resume, kind }),
   trainStop: (jobId: string) => call<boolean>("train_stop", { jobId }),
   trainReset: (projectId: string) => call<string>("train_reset", { projectId }, 10 * 60 * 1000),
+  /** 预训练底座（底模）状态：训练时若 logs 为空会自动种入，从第 1 步微调 */
+  trainBaseInfo: () =>
+    call<{ available: boolean; encoder: string; dir: string; gBytes: number; dBytes: number }>(
+      "train_base_info",
+    ),
   trainCheckpoints: (projectId: string) =>
     call<CheckpointInfo[]>("train_checkpoints", { projectId }),
   // 聚类/索引要跑几十秒到几分钟，远超默认 15s IPC；这里放宽到 30 分钟

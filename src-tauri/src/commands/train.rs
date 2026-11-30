@@ -407,8 +407,84 @@ pub fn train_reset(state: State<'_, AppPaths>, project_id: String) -> AppResult<
     Ok(removed.join(", "))
 }
 
-#[tauri::command]
+/// 底座（预训练底模）目录：`<data>/pretrain/sovits44k/<编码器>`，含 `G_0.pth`/`D_0.pth`。
+///
+/// so-vits-svc 的"底模"不是 pretrain 里的推理权重，而是**训练起点**：把它放进
+/// `logs/<model>` 后，上游会当作最新 checkpoint 续训（global_step=1）。
+/// 有了底座，少量/说话素材也能训出能唱的音色（歌唱能力来自底座）。
+pub fn base_model_dir(encoder: &str) -> std::path::PathBuf {
+    crate::error::data_root()
+        .unwrap_or_default()
+        .join("pretrain")
+        .join("sovits44k")
+        .join(encoder)
+}
 
+/// 底座是否可用（G/D 成对）。返回 (目录, G 大小, D 大小)。
+pub fn base_model_info(encoder: &str) -> Option<(std::path::PathBuf, u64, u64)> {
+    let dir = base_model_dir(encoder);
+    let g = dir.join("G_0.pth");
+    let d = dir.join("D_0.pth");
+    if !g.is_file() || !d.is_file() {
+        return None;
+    }
+    let gb = std::fs::metadata(&g).ok()?.len();
+    let db = std::fs::metadata(&d).ok()?.len();
+    Some((dir, gb, db))
+}
+
+/// 用底座给空目录"种"一个起点；已有 checkpoint 时不动（不能覆盖用户训练进度）。
+pub fn seed_base_model(logs_dir: &Path, base_dir: &Path) -> AppResult<bool> {
+    let has_checkpoint = std::fs::read_dir(logs_dir)
+        .map(|entries| {
+            entries.flatten().any(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                name.starts_with("G_") && name.ends_with(".pth")
+            })
+        })
+        .unwrap_or(false);
+    if has_checkpoint {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(logs_dir)?;
+    for name in ["G_0.pth", "D_0.pth"] {
+        let src = base_dir.join(name);
+        if !src.is_file() {
+            return Err(Box::new(AppError::new(
+                "SVC-4001",
+                "底座文件缺失",
+                format!("{} 不存在", src.display()),
+            )));
+        }
+        std::fs::copy(&src, logs_dir.join(name))?;
+    }
+    Ok(true)
+}
+
+/// 底座状态：界面据此显示「底座已就绪 / 将从零训练」。
+#[tauri::command]
+pub fn train_base_info() -> AppResult<serde_json::Value> {
+    // 当前模板固定 vec768l12；其他编码器没有对应底座文件
+    let encoder = "vec768l12";
+    match base_model_info(encoder) {
+        Some((dir, gb, db)) => Ok(serde_json::json!({
+            "available": true,
+            "encoder": encoder,
+            "dir": dir.to_string_lossy().to_string(),
+            "gBytes": gb,
+            "dBytes": db,
+        })),
+        None => Ok(serde_json::json!({
+            "available": false,
+            "encoder": encoder,
+            "dir": base_model_dir(encoder).to_string_lossy().to_string(),
+            "gBytes": 0,
+            "dBytes": 0,
+        })),
+    }
+}
+
+#[tauri::command]
 pub fn train_start(
     state: State<'_, AppPaths>,
     project_id: String,
@@ -477,8 +553,7 @@ pub(crate) fn train_start_impl(
 
     let upstream = resolve_upstream_dir();
     let python = crate::commands::settings::python_for_state(state)?;
-    let worker_dir = resolve_worker_dir();
-    if !upstream.join("train.py").is_file() {
+    let worker_dir = resolve_worker_dir();    if !upstream.join("train.py").is_file() {
         return Err(Box::new(AppError::new(
             "SVC-1001",
             "找不到上游 train.py",
@@ -495,6 +570,18 @@ pub(crate) fn train_start_impl(
     let run = run_id();
     let now = now_iso();
     let kind = kind.unwrap_or_else(|| "main".to_string());
+
+    // 从底座微调：logs 里还没有 checkpoint 时，把预训练底模种进去。
+    // 底座已经会"唱"（海量歌唱数据预训练），你的数据只负责换音色——
+    // 这正是 Applio/RVC 能用说话素材训出唱歌模型的原因。
+    let mut seeded_base = false;
+    if !is_diffusion {
+        let model_dir_name = if is_smoke { "_smoke" } else { "44k" };
+        let logs_dir = root.join("logs").join(model_dir_name);
+        if let Some((base_dir, _, _)) = base_model_info("vec768l12") {
+            seeded_base = seed_base_model(&logs_dir, &base_dir)?;
+        }
+    }
 
     state.db.with(|c| {
         jobs::create(
@@ -518,6 +605,8 @@ pub(crate) fn train_start_impl(
                 code: None,
                 message: if is_smoke {
                     "开始冒烟训练（最多 100 步，eval_interval=50）"
+                } else if seeded_base {
+                    "开始训练（已载入预训练底座 vec768l12，从第 1 步微调；底座提供歌唱能力，数据只换音色）"
                 } else if legacy_checkpoints(&root) > 0 {
                     "开始训练（自动加载最新 checkpoint 续训）"
                 } else {
@@ -826,6 +915,74 @@ fn pick_free_port(preferred: u16) -> u16 {
 
 #[cfg(test)]
 mod tests {
+    use super::seed_base_model;
+    use std::path::PathBuf;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "svc-base-{tag}-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_base(dir: &std::path::Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("G_0.pth"), b"g").unwrap();
+        std::fs::write(dir.join("D_0.pth"), b"d").unwrap();
+    }
+
+    fn write_checkpoint(dir: &std::path::Path, name: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(name), b"trained").unwrap();
+    }
+
+    #[test]
+    fn seeds_base_into_empty_logs_dir() {
+        // 空 logs：把底模 G_0/D_0 种进去，上游就会从第 1 步微调
+        let base = temp_dir("base");
+        let logs = temp_dir("logs");
+        write_base(&base);
+
+        let seeded = seed_base_model(&logs, &base).unwrap();
+        assert!(seeded);
+        assert!(logs.join("G_0.pth").is_file());
+        assert!(logs.join("D_0.pth").is_file());
+        assert_eq!(std::fs::read(logs.join("G_0.pth")).unwrap(), b"g");
+
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&logs);
+    }
+
+    #[test]
+    fn never_overwrites_existing_checkpoint() {
+        // 已经有训练进度就不能覆盖，否则会把用户模型冲掉
+        let base = temp_dir("base");
+        let logs = temp_dir("logs");
+        write_base(&base);
+        write_checkpoint(&logs, "G_34000.pth");
+
+        let seeded = seed_base_model(&logs, &base).unwrap();
+        assert!(!seeded);
+        assert!(!logs.join("G_0.pth").exists(), "不应写入底座");
+
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&logs);
+    }
+
+    #[test]
+    fn missing_base_file_is_an_error() {
+        let base = temp_dir("base");
+        let logs = temp_dir("logs");
+        std::fs::write(base.join("G_0.pth"), b"g").unwrap(); // 只有 G，没有 D
+
+        assert!(seed_base_model(&logs, &base).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&logs);
+    }
+
     use super::pick_free_port;
 
     #[test]
