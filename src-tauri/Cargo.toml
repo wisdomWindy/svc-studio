@@ -1,6 +1,6 @@
 [package]
 name = "svc-studio"
-version = "0.3.44"
+version = "0.3.45"
 description = "SVC Studio - so-vits-svc desktop pipeline"
 authors = ["SVC Studio"]
 edition = "2021"
@@ -42,6 +42,7 @@ windows = { version = "0.58", features = [
   "Win32_System_JobObjects",
   "Win32_Storage_FileSystem",
   "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]

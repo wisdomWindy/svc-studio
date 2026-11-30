@@ -229,6 +229,86 @@ pub fn svc_step(m: &str) {
         .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{m}\n").as_bytes()));
 }
 
+/// 把已有窗口抬到最上层（Windows 的前台锁会拒绝单纯 set_focus）。
+///
+/// 单实例回调里只 set_focus 是不够的：Windows 只允许「当前前台进程」主动抢焦点，
+/// 被拦下的第二个实例不是前台进程，SetForegroundWindow 会被忽略，窗口停在后面。
+/// 这里用 SetWindowPos 往返置顶 + BringWindowToTop 绕过前台锁，再补一次
+/// SetForegroundWindow 让键盘焦点也过来。
+#[cfg(windows)]
+fn bring_window_to_front(window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, FlashWindowEx, GetForegroundWindow, GetWindowThreadProcessId,
+        SetForegroundWindow, SetWindowPos, ShowWindow, FLASHWINFO, FLASHW_ALL, FLASHW_TIMERNOFG,
+        HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE,
+    };
+
+    let Ok(handle) = window.hwnd() else {
+        let _ = window.set_focus();
+        return;
+    };
+    let hwnd = HWND(handle.0 as _);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+        // 先置顶、再取消置顶：这个来回能把窗口可靠地抬到最上层，
+        // 不依赖前台权限（纯 SetForegroundWindow 在后台进程里会被系统忽略）。
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        let _ = BringWindowToTop(hwnd);
+
+        // Windows 的前台锁只允许「当前前台进程」抢焦点。第二个实例不是前台进程，
+        // 直接 SetForegroundWindow 会被忽略——标准绕法是临时 AttachThreadInput
+        // 到前台线程，抢到后再解除附加。
+        let foreground = GetForegroundWindow();
+        let mut foreground_pid = 0u32;
+        let foreground_thread = GetWindowThreadProcessId(foreground, Some(&mut foreground_pid));
+        let current_thread = GetCurrentThreadId();
+        let attached = foreground_thread != 0
+            && foreground_thread != current_thread
+            && AttachThreadInput(current_thread, foreground_thread, true).as_bool();
+        let _ = SetForegroundWindow(hwnd);
+        let _ = BringWindowToTop(hwnd);
+        if attached {
+            let _ = AttachThreadInput(current_thread, foreground_thread, false);
+        }
+
+        // 还是没抢到（例如系统策略更严）：闪任务栏，让用户知道窗口在哪
+        if GetForegroundWindow() != hwnd {
+            let info = FLASHWINFO {
+                cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+                hwnd,
+                dwFlags: FLASHW_ALL | FLASHW_TIMERNOFG,
+                uCount: 3,
+                dwTimeout: 0,
+            };
+            let _ = FlashWindowEx(&info);
+        }
+    }
+    let _ = window.set_focus();
+}
+
+#[cfg(not(windows))]
+fn bring_window_to_front(window: &tauri::WebviewWindow) {
+    let _ = window.set_focus();
+}
 pub fn run() {
     svc_step("enter run");
     // WebView2 默认把缓存写 %LOCALAPPDATA%；改到安装目录，保证「不往 C 盘写文件」
@@ -270,12 +350,14 @@ pub fn run() {
 
     tauri::Builder::default()
         // 单实例必须**第一个**注册（官方要求）：第二次启动时不再开新进程，
-        // 而是把已有窗口拉到前台。否则会出现多个副本同时抢 GPU、写同一个数据库。
+        // 而是把已有窗口拉到**最上层**。否则会出现多个副本同时抢 GPU、写同一个数据库。
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            svc_step("single-instance: 检测到已有实例，切到前台");
             if let Some(window) = tauri::Manager::get_webview_window(app, "main") {
+                // 可能被最小化，也可能被「关闭即隐藏」到托盘
                 let _ = window.unminimize();
                 let _ = window.show();
-                let _ = window.set_focus();
+                bring_window_to_front(&window);
             }
         }))
         .plugin(tauri_plugin_dialog::init())
@@ -418,16 +500,31 @@ mod single_instance_tests {
     }
 
     #[test]
-    fn second_instance_focuses_main_window() {
-        // 第二个实例被拦下时要把已有窗口拉到前台，否则用户以为没反应
+    fn second_instance_brings_window_to_front() {
+        // 第二个实例被拦下时要把已有窗口抬到最上层，否则用户以为没反应
         let idx = SRC.find("tauri_plugin_single_instance::init").expect("缺少单实例插件");
-        // 截到下一个插件注册为止，避免把后面的代码算进来
         let end = SRC[idx..]
             .find(".plugin(tauri_plugin_dialog::init())")
             .map(|p| idx + p)
             .unwrap_or(SRC.len());
-        let window = &SRC[idx..end];
-        assert!(window.contains("get_webview_window"), "应获取主窗口");
-        assert!(window.contains("set_focus"), "应把窗口拉到前台");
+        let callback = &SRC[idx..end];
+        assert!(callback.contains("get_webview_window"), "应获取主窗口");
+        assert!(
+            callback.contains("bring_window_to_front"),
+            "必须调用置顶逻辑（只 set_focus 在 Windows 上会被前台锁忽略）"
+        );
+    }
+
+    #[test]
+    fn bring_to_front_bypasses_windows_foreground_lock() {
+        // 纯 SetForegroundWindow 在后台进程里会被忽略：必须配合 SetWindowPos 往返置顶
+        assert!(SRC.contains("SetForegroundWindow"), "应请求前台焦点");
+        assert!(SRC.contains("HWND_TOPMOST"), "应先把窗口置顶");
+        assert!(SRC.contains("HWND_NOTOPMOST"), "置顶后要恢复为普通层级");
+        assert!(SRC.contains("BringWindowToTop"), "应把窗口提到 Z 序最上");
+        assert!(
+            SRC.contains("AttachThreadInput"),
+            "必须临时附加到前台线程，否则 SetForegroundWindow 会被前台锁忽略"
+        );
     }
 }
