@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+
+from .. import rpc
 import json
 import sys
 from pathlib import Path
@@ -191,6 +193,5 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     result = run_check(args.model, args.config)
-    sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8") + b"\n")
-    sys.stdout.buffer.flush()
+    rpc.write_result(result)
     return 0 if result["verdict"] in ("ready", "compressed") else 2

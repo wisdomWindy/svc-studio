@@ -206,8 +206,10 @@ pub fn spawn(spec: SpawnSpec) -> AppResult<RunningJob> {
                 }
                 None => {
                     let truncated: String = line.chars().take(MAX_LOG_CHARS).collect();
+                    // worker 已把上游 print 改道 stderr；万一还有漏网的，按 debug 记录，
+                    // 不要以 warn 淹掉事件面板里的真告警。
                     let event = WorkerEvent::Log {
-                        level: "warn".to_string(),
+                        level: "debug".to_string(),
                         message: format!("非协议输出: {truncated}"),
                     };
                     if tx_out.send(event).await.is_err() {

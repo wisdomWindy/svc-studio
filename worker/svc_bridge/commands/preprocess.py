@@ -8,6 +8,9 @@
 
 from __future__ import annotations
 
+
+
+from .. import rpc
 import hashlib
 import json
 import os
@@ -171,7 +174,6 @@ def _step_done(step_name: str, project_path: Path) -> int:
 
 
 def _emit_step_progress(step_name: str, project_path: Path) -> None:
-    from .. import rpc
 
     total = _step_total(step_name, project_path)
     done = min(_step_done(step_name, project_path), total)
@@ -190,7 +192,6 @@ def _start_progress_poller(step_name: str, project_path: Path, stop: "threading.
             except Exception:  # noqa: BLE001 - 统计失败不能影响真正的工作
                 continue
             if done != last:
-                from .. import rpc
 
                 rpc.emit_progress(step_name, done, total)
                 last = done
@@ -434,12 +435,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     if getattr(args, "events", False):
         # --events 模式：进度事件之后以单条 result 收尾（Rust 侧据此收结果）
-        from .. import rpc
 
         rpc.emit("result", data=manifest)
     else:
-        sys.stdout.buffer.write(json.dumps(manifest, ensure_ascii=False).encode("utf-8") + b"\n")
-        sys.stdout.buffer.flush()
+        rpc.write_result(manifest)
     if manifest["passed"]:
         return exit_codes.OK
     return exit_codes.PREPROCESS

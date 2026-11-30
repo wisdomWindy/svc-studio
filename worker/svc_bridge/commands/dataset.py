@@ -10,6 +10,9 @@
 
 from __future__ import annotations
 
+
+
+from .. import rpc
 import json
 import os
 import shutil
@@ -598,7 +601,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         """--events 模式下返回逐文件进度回调；否则 None（保持原有的裸 JSON 行为）。"""
         if not events:
             return None
-        from .. import rpc
 
         return lambda step, total: rpc.emit_progress(stage, step, total)
 
@@ -664,7 +666,6 @@ def main(argv: Optional[List[str]] = None) -> int:
             on_progress=progress("separate"),
         )
         if isinstance(result, dict) and result.get("busy"):
-            from .. import rpc
 
             rpc.emit(
                 "error",
@@ -690,12 +691,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if events:
         # --events 模式：进度事件之后以单条 result 收尾（Rust 侧据此收结果）
-        from .. import rpc
 
         rpc.emit("result", data=result)
     else:
-        sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8") + b"\n")
-        sys.stdout.buffer.flush()
+        rpc.write_result(result)
     passed = True
     if isinstance(result, dict):
         assertions = result.get("assertions")

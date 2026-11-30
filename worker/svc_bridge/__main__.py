@@ -17,6 +17,7 @@ from typing import List, Optional
 
 from . import __version__
 from . import exit_codes
+from . import rpc
 from .rpc import PROTOCOL_VERSION, emit, emit_log, read_control
 
 
@@ -101,7 +102,8 @@ def _add_preprocess(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--manifest", default="")
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def _dispatch(argv: Optional[List[str]] = None) -> int:
+    """真正的命令分发（外面由 main 包一层 stdout 保护）。"""
     parser = argparse.ArgumentParser(prog="svc_bridge")
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -344,18 +346,43 @@ def main(argv: Optional[List[str]] = None) -> int:
     return exit_codes.USAGE
 
 
+def main(argv: Optional[List[str]] = None) -> int:
+    """把 stdout 保护起来再分发命令。
+
+    上游 so-vits-svc / UVR 会 print("###=====segment start, 4.66s=====")、
+    print("vits use time:0.04")。这些行落在 stdout 上，主进程只能记成
+    「非协议输出」警告，把事件面板刷满、埋掉真正的告警。
+
+    做法：协议流钉在真实 stdout（`rpc.bind_stdout`），再把 `sys.stdout` 指向
+    stderr —— 上游的 print 全部进 stderr（主进程侧为 null）。
+    非事件模式的结果 JSON 走 `rpc.write_result`，仍写在协议流上。
+    `finally` 恢复现场，测试里反复调用 main() 也不会串状态。
+    """
+    real_stdout = sys.stdout
+    rpc.bind_stdout(real_stdout)
+    sys.stdout = sys.stderr
+    try:
+        return _dispatch(argv)
+    finally:
+        sys.stdout = real_stdout
+        rpc.unbind_stdout()
+
+
 if __name__ == "__main__":
-    # 兜底：任何未捕获异常都要以 error 事件结束，而不是静默退出。
-    # 否则主进程只能报「worker 没有返回结果」，用户看不出发生了什么。
+    # 兜底：任何未捕获异常都要有可读输出，而不是静默退出。
+    # - 事件模式：发 log+error 事件
+    # - 非事件模式：只写一条 JSON（run_json 依赖"单条结果"的约定）
     try:
         raise SystemExit(main())
     except SystemExit:
         raise
     except BaseException as exc:  # noqa: BLE001
         from . import exit_codes as _codes
-        from .rpc import emit, emit_log
 
         detail = f"{type(exc).__name__}: {exc}"
-        emit_log(f"unhandled exception: {detail}", level="error")
-        emit("error", code="SVC-1001", message=detail, retriable=False)
+        if "--events" in sys.argv:
+            rpc.emit_log(f"unhandled exception: {detail}", level="error")
+            rpc.emit("error", code="SVC-1001", message=detail, retriable=False)
+        else:
+            rpc.write_result({"schema": "svcstudio.error/1", "code": "SVC-1001", "message": detail})
         raise SystemExit(_codes.USAGE) from None

@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+
+from .. import rpc
 import json
 import re
 import subprocess
@@ -146,6 +148,5 @@ def main(argv: Optional[List[str]] = None) -> int:
     else:
         result = run_onnx_export(args.project, args.upstream, args.name)
 
-    sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8") + b"\n")
-    sys.stdout.buffer.flush()
+    rpc.write_result(result)
     return exit_codes.OK if result.get("ok") else exit_codes.INFER

@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+
+from .. import rpc
 import json
 import os
 import shutil
@@ -15,6 +17,7 @@ import sys
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+
 
 SCHEMA = "svcstudio.doctor/1"
 EXPECTED_PYTHON = (3, 8, 9)
@@ -285,10 +288,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     report = build_report(args.data_root, args.encoder, args.f0, args.pretrain_dir)
     if args.json:
-        # 直接写 UTF-8 字节：Windows 控制台默认 cp936，按文本 print 会把中文编坏。
-        payload = json.dumps(report, ensure_ascii=False).encode("utf-8")
-        sys.stdout.buffer.write(payload + b"\n")
-        sys.stdout.buffer.flush()
+        # 写协议流（真实 stdout）：worker 会把 sys.stdout 指向 stderr，
+        # 直接写 sys.stdout 会让 run_json 拿不到结果。
+        rpc.write_result(report)
     else:
         for item in report["items"]:
             print(f"[{item['state']:4}] {item['id']}: {item['message']}")

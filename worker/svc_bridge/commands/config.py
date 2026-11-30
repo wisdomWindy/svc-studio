@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+
+from .. import rpc
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -247,7 +249,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "passed": False,
             "blocking": [_issue("SVC-4001", "config", "配置无法解析", str(exc))],
         }
-        sys.stdout.buffer.write(json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n")
+        rpc.write_result(payload)
         return 2
 
     if args.action == "validate":
@@ -262,6 +264,5 @@ def main(argv: Optional[List[str]] = None) -> int:
             float(range_["max"]) if range_["max"] else None,
         )
 
-    sys.stdout.buffer.write(json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n")
-    sys.stdout.buffer.flush()
+    rpc.write_result(payload)
     return 0 if payload["passed"] else 2

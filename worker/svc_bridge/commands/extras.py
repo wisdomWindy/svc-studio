@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+
+from .. import rpc
 import json
 import subprocess
 import sys
@@ -85,6 +87,5 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     result = run_aux(args.project, args.upstream, args.kind)
-    sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8") + b"\n")
-    sys.stdout.buffer.flush()
+    rpc.write_result(result)
     return exit_codes.OK if result["ok"] else exit_codes.TRAIN

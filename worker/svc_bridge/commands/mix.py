@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+
+from .. import rpc
 from typing import Any, Dict, List, Optional
 
 
@@ -98,6 +100,5 @@ def main(argv=None) -> int:
         mode=plan.get("mode") or "convex",
         weights=plan.get("weights"),
     )
-    sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8") + b"\n")
-    sys.stdout.buffer.flush()
+    rpc.write_result(result)
     return exit_codes.OK if result["passed"] else exit_codes.USAGE

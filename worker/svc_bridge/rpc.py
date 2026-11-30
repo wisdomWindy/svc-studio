@@ -17,11 +17,14 @@ from typing import Any, Dict, Optional, TextIO
 PROTOCOL_VERSION = 1
 _lock = threading.Lock()
 _out: Optional[TextIO] = None
+_pinned = False
 
 
 def _writer() -> TextIO:
-    """返回当前 stdout；只在流对象变化时重配（测试会替换 sys.stdout）。"""
+    """返回协议流；bind_stdout 之后固定不变（否则上游 print 会把 JSON 挤到 stderr）。"""
     global _out
+    if _pinned and _out is not None:
+        return _out
     current = sys.stdout
     if _out is not current:
         _out = current
@@ -30,6 +33,50 @@ def _writer() -> TextIO:
         except (AttributeError, ValueError):
             pass
     return _out
+
+
+def bind_stdout(stream: TextIO) -> None:
+    """把协议输出固定到 `stream`（通常是真实的 stdout）。
+
+    上游 so-vits-svc/UVR 会往 stdout 打调试信息（`###=====segment start`、
+    `vits use time:...`）。stdout 是我们和主进程的 JSON 协议通道，这些行会被
+    记成「非协议输出」警告，把事件面板刷满、也埋掉真正的告警。
+
+    用法：启动时先 `bind_stdout(sys.stdout)`，然后把 `sys.stdout` 指向 stderr——
+    此后所有普通 print 都走 stderr（主进程侧是 null），只有 emit 还写在协议流上。
+    """
+    global _out, _pinned
+    _out = stream
+    _pinned = True
+    try:  # 行缓冲，保证主进程逐行可读
+        _out.reconfigure(encoding="utf-8", newline="\n", line_buffering=True)  # type: ignore[attr-defined]
+    except (AttributeError, ValueError):
+        pass
+
+
+def unbind_stdout() -> None:
+    """恢复 _writer 的动态行为（测试里 main() 跑完要与真实 stdout 解绑）。"""
+    global _out, _pinned
+    _pinned = False
+    _out = None
+
+
+def write_result(payload: Any) -> None:
+    """非事件模式：把结果 JSON 写到协议流（真实 stdout）。
+
+    不能直接写 `sys.stdout`：worker 为了让上游 print 去 stderr，把 sys.stdout
+    指向了 stderr；结果 JSON 必须仍落在原来那个流上，否则 run_json 那批命令
+    （scan/doctor/preprocess/model check）解析不到。
+    """
+    line = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    stream = _writer()
+    buffer = getattr(stream, "buffer", None)
+    if buffer is not None:
+        buffer.write(line.encode("utf-8") + b"\n")
+        buffer.flush()
+    else:
+        stream.write(line + "\n")
+        stream.flush()
 
 
 def emit(kind: str, **fields: Any) -> None:
