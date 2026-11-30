@@ -189,6 +189,11 @@ def train_and_evaluate(rank, epoch, hps, nets, optims, schedulers, scaler, loade
         f0 = f0.cuda(rank, non_blocking=True)
         uv = uv.cuda(rank, non_blocking=True)
         lengths = lengths.cuda(rank, non_blocking=True)
+        # 响度嵌入（vol_embedding）时必须把 volume 也搬到 GPU：
+        # 上游只搬了 c/f0/spec/y/uv/lengths，volume 留在 CPU，
+        # 第一次前向 models.py 的 emb_vol 就会 device mismatch。
+        if volume is not None:
+            volume = volume.cuda(rank, non_blocking=True)
         mel = spec_to_mel_torch(
             spec,
             hps.data.filter_length,
