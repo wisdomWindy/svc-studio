@@ -345,8 +345,22 @@ export function PreprocessPage() {
                 if (e.target.checked) setVolAug(true);
               }}
             />
-            TINY 训练（实时专用，通道数更小；勾选后自动打开响度嵌入）
+            TINY 训练（可选，仅实时换声需要；勾选后自动打开响度嵌入）
           </label>
+          {tiny && (
+            <div className="mt-1.5 rounded border border-line/60 bg-canvas p-2 text-[11px] leading-relaxed text-muted">
+              <p className="text-ink">TINY 开启后的完整路径</p>
+              <ol className="mt-1 list-decimal space-y-0.5 pl-4">
+                <li>先在这里勾选「TINY 训练」+「响度嵌入」，跑完预处理</li>
+                <li>去训练页点「重新训练」（把旧 checkpoint 归档，logs 变空）</li>
+                <li>再点开始训练 → 会自动种入 <code>tiny/vec768l12_vol_emb</code> 底座，从第 1 步微调</li>
+              </ol>
+              <p className="mt-1 text-warn">
+                模型结构会变（filter_channels 768 → 512、上采样首层 512 → 400）：旧 checkpoint
+                不能沿用，必须重新预处理 + 重新训练；推理时也要用配套的 config（模型卡会自动带）。
+              </p>
+            </div>
+          )}
           <label className="mt-1 flex items-center gap-2 text-[12px] text-muted">
             <input
               type="checkbox"
