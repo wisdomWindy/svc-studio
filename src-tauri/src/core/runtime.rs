@@ -124,6 +124,13 @@ pub fn worker_env(worker_dir: &Path) -> Vec<(String, String)> {
             "SVCSTUDIO_UPSTREAM_DIR".to_string(),
             resolve_upstream_dir().to_string_lossy().to_string(),
         ),
+        // 数据目录：按需下载的清洗模型放这里（安装目录通常不可写，也不该被升级覆盖）
+        (
+            "SVCSTUDIO_DATA_ROOT".to_string(),
+            crate::error::data_root()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default(),
+        ),
         ("SVCSTUDIO_RUNTIME_KIND".to_string(), "gpu".to_string()),
     ]
     .into_iter()

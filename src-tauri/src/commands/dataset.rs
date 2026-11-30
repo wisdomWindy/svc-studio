@@ -692,24 +692,32 @@ const CLEAN_MODELS: &[(&str, &str)] = &[
     ("denoise", "UVR-DeNoise"),
 ];
 
-/// 哪些清洗步骤的模型真的在磁盘上（`resources/upstream/uvr5_models`，含子目录）。
+/// 哪些清洗步骤的模型在磁盘上（`<数据目录>/uvr5_models` 优先，其次随安装包分发的）。
+/// 模型不再随安装包分发（NSIS 2GB 上限），首次使用时由 worker 下载；
+/// 所以这里「已安装」的判断必须同时看数据目录，否则会误跳过清洗。
 fn available_clean_steps() -> Vec<String> {
-    let base = crate::core::runtime::resolve_upstream_dir().join("uvr5_models");
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(data) = crate::error::data_root() {
+        roots.push(data.join("uvr5_models"));
+    }
+    roots.push(crate::core::runtime::resolve_upstream_dir().join("uvr5_models"));
+
     CLEAN_MODELS
         .iter()
         .filter(|(_, model)| {
-            [".pth", ".ckpt"]
-                .iter()
-                .any(|ext| base.join(format!("{model}{ext}")).is_file())
-                || std::fs::read_dir(&base).is_ok_and(|entries| {
+            roots.iter().any(|base| {
+                [".pth", ".ckpt"].iter().any(|ext| {
+                    base.join(format!("{model}{ext}")).is_file()
+                }) || std::fs::read_dir(base).is_ok_and(|entries| {
                     entries.flatten().any(|e| {
                         let p = e.path();
                         p.is_dir()
-                            && [".pth", ".ckpt"].iter().any(|ext| {
-                                p.join(format!("{model}{ext}")).is_file()
-                            })
+                            && [".pth", ".ckpt"]
+                                .iter()
+                                .any(|ext| p.join(format!("{model}{ext}")).is_file())
                     })
                 })
+            })
         })
         .map(|(step, _)| step.to_string())
         .collect()
@@ -940,26 +948,18 @@ async fn run_prepare(
 
     // 去混响 / 去和声 / 降噪：在转换和切片之前做，只处理 *.vocals.wav
     let mut clean_report = serde_json::Value::Null;
-    // 模型没装就跳过（老安装、CI 取资源失败的构建），不能因此让整个处理失败
-    let available = available_clean_steps();
+    // 清洗模型不再随安装包分发（NSIS 2GB 上限），缺模型时由 worker 首次下载。
+    // 所以这里不过滤步骤，只提示下载；下载失败会以「人声清洗失败」明确报错。
     let requested: Vec<&str> = clean_steps
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    let usable: Vec<&str> = requested
-        .iter()
-        .copied()
-        .filter(|s| available.iter().any(|a| a == s))
-        .collect();
-    let clean_steps_effective = usable.join(",");
-    if !requested.is_empty() && usable.is_empty() {
-        stage("clean", "跳过清洗：清洗模型未安装");
-    } else if usable.len() < requested.len() {
-        stage(
-            "clean",
-            &format!("部分清洗模型未安装，只执行 {}", clean_steps_effective),
-        );
+    let clean_steps_effective = requested.join(",");
+    let installed = available_clean_steps();
+    let needs_download = requested.iter().any(|s| !installed.iter().any(|a| a == s));
+    if needs_download && !requested.is_empty() {
+        stage("clean", "首次使用清洗：正在下载模型（约 455 MB，仅一次）…");
     }
     if !clean_steps_effective.is_empty() {
         let labels = clean_steps_effective

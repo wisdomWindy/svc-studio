@@ -437,6 +437,9 @@ export function DatasetPage() {
           <span className="text-[11px] text-faint">（默认关：会压低 OVRL）</span>
         </label>
       </div>
+      <p className="mt-1 pl-5 text-[11px] leading-relaxed text-faint">
+        清洗模型首次使用时会自动下载（约 455 MB，仅一次，之后离线可用）。
+      </p>
 
       {qcProgress && (
         <p className="mt-2 flex items-center gap-2 text-[12px] text-muted">

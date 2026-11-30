@@ -55,6 +55,7 @@ def test_clean_tree_skips_when_no_steps(dataset_dir: Path) -> None:
 
 def test_clean_tree_applies_steps_in_order(monkeypatch, dataset_dir: Path) -> None:
     calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(uvr_clean, "ensure_models", lambda steps, on_event=None: {"downloaded": [], "skipped": list(steps)})
 
     def fake_separate(src: Path, dest_dir: Path, model_name: str, device: str = "cuda"):
         calls.append((src.name, model_name))
@@ -81,6 +82,8 @@ def test_clean_tree_applies_steps_in_order(monkeypatch, dataset_dir: Path) -> No
 
 
 def test_clean_tree_collects_failures(monkeypatch, dataset_dir: Path) -> None:
+    monkeypatch.setattr(uvr_clean, "ensure_models", lambda steps, on_event=None: {"downloaded": [], "skipped": list(steps)})
+
     def boom(*_args, **_kwargs):
         raise RuntimeError("CUDA out of memory")
 
@@ -101,3 +104,81 @@ def test_find_model_resolves_from_upstream(monkeypatch) -> None:
     assert uvr_clean.find_model("UVR-DeEcho-DeReverb") == model
     assert uvr_clean.find_model("不存在") is None
     shutil.rmtree(up, ignore_errors=True)
+
+
+# ---------- 按需下载（模型不再随安装包分发）----------
+
+
+def test_find_model_prefers_data_root(monkeypatch) -> None:
+    """数据目录里的模型优先（按需下载落在这里，安装目录通常不可写）。"""
+    data = Path(tempfile.mkdtemp(prefix="uvr-data-"))
+    up = Path(tempfile.mkdtemp(prefix="uvr-up-"))
+    try:
+        (data / "uvr5_models").mkdir(parents=True)
+        model = data / "uvr5_models" / "UVR-DeNoise.pth"
+        model.write_bytes(b"x")
+        monkeypatch.setenv("SVCSTUDIO_DATA_ROOT", str(data))
+        monkeypatch.setenv("SVCSTUDIO_UPSTREAM_DIR", str(up))
+        assert uvr_clean.find_model("UVR-DeNoise") == model
+    finally:
+        shutil.rmtree(data, ignore_errors=True)
+        shutil.rmtree(up, ignore_errors=True)
+
+
+def test_ensure_models_skips_when_present(monkeypatch) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(uvr_clean, "find_model", lambda name: Path("x.pth"))
+    monkeypatch.setattr(uvr_clean, "_download", lambda *a, **k: calls.append("dl"))
+    out = uvr_clean.ensure_models(["dereverb"])
+    assert calls == [], "已有模型不应再下载"
+    assert out["downloaded"] == []
+
+
+def test_ensure_models_downloads_missing(monkeypatch) -> None:
+    data = Path(tempfile.mkdtemp(prefix="uvr-data-"))
+    try:
+        monkeypatch.setenv("SVCSTUDIO_DATA_ROOT", str(data))
+        monkeypatch.setattr(uvr_clean, "find_model", lambda name: None)
+        seen: list[Path] = []
+
+        def fake_download(url: str, dest: Path, min_bytes: int, on_bytes=None) -> None:
+            seen.append(dest)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"model")
+
+        monkeypatch.setattr(uvr_clean, "_download", fake_download)
+        out = uvr_clean.ensure_models(["dereverb", "deharmony"])
+        assert out["downloaded"] == ["UVR-DeEcho-DeReverb", "6_HP-Karaoke-UVR"]
+        assert all(p.parent.name == "uvr5_models" for p in seen)
+        assert str(data) in str(seen[0]), "应下载到数据目录"
+    finally:
+        shutil.rmtree(data, ignore_errors=True)
+
+
+def test_ensure_models_raises_when_all_urls_fail(monkeypatch) -> None:
+    data = Path(tempfile.mkdtemp(prefix="uvr-data-"))
+    try:
+        monkeypatch.setenv("SVCSTUDIO_DATA_ROOT", str(data))
+        monkeypatch.setattr(uvr_clean, "find_model", lambda name: None)
+
+        def boom(*_a, **_k):
+            raise RuntimeError("网络不可用")
+
+        monkeypatch.setattr(uvr_clean, "_download", boom)
+        with pytest.raises(RuntimeError, match="下载 .* 失败"):
+            uvr_clean.ensure_models(["dereverb"])
+    finally:
+        shutil.rmtree(data, ignore_errors=True)
+
+
+def test_clean_tree_reports_model_download_failure(monkeypatch, dataset_dir: Path) -> None:
+    """模型下载失败时不能静默跳过：必须把每个文件标成失败并带原因。"""
+    def boom(steps, on_event=None):
+        raise RuntimeError("网络不可用")
+
+    monkeypatch.setattr(uvr_clean, "ensure_models", boom)
+    report = uvr_clean.clean_tree(str(dataset_dir), steps=["dereverb"])
+    assert report["cleaned"] == []
+    assert len(report["failed"]) == 2
+    assert "清洗模型不可用" in report["failed"][0]["error"]
+    assert "网络不可用" in report["models"]["error"]

@@ -101,39 +101,13 @@ jobs:
           Write-Host "::warning::separator 模型下载失败，安装包将不含 MDX23C（推理回退 Demucs）"
           Set-Content -Path (Join-Path $dir "README.txt") -Value "MDX23C not bundled" -Encoding ASCII
 
-      - name: Fetch UVR clean models (dereverb / deharmony / denoise)
+      - name: Stage UVR param jsons
         shell: pwsh
-        continue-on-error: true
         run: |
-          $dir = "src-tauri/resources/upstream/uvr5_models"
           $params = "src-tauri/resources/upstream/vr_modelparams"
-          New-Item -ItemType Directory -Force $dir | Out-Null
           New-Item -ItemType Directory -Force $params | Out-Null
           Copy-Item "src-tauri/uvr_modelparams/*.json" $params -Force
-          $models = @(
-            @{ name = "UVR-DeEcho-DeReverb.pth"; min = 200MB; urls = @(
-                "https://hf-mirror.com/lorneluo/uvr5/resolve/main/models/VR_Models/UVR-DeEcho-DeReverb.pth",
-                "https://huggingface.co/lorneluo/uvr5/resolve/main/models/VR_Models/UVR-DeEcho-DeReverb.pth") },
-            @{ name = "6_HP-Karaoke-UVR.pth"; min = 110MB; urls = @(
-                "https://hf-mirror.com/jaman21/uvr/resolve/main/vr/6_HP-Karaoke-UVR.pth",
-                "https://huggingface.co/jaman21/uvr/resolve/main/vr/6_HP-Karaoke-UVR.pth") },
-            @{ name = "UVR-DeNoise.pth"; min = 110MB; urls = @(
-                "https://hf-mirror.com/jaman21/uvr/resolve/main/vr/UVR-DeNoise.pth",
-                "https://huggingface.co/jaman21/uvr/resolve/main/vr/UVR-DeNoise.pth") }
-          )
-          foreach ($m in $models) {
-            $out = Join-Path $dir $m.name
-            $ok = $false
-            foreach ($url in $m.urls) {
-              for ($i = 1; $i -le 3; $i++) {
-                curl.exe -L --retry 3 --retry-all-errors --connect-timeout 30 -o $out $url
-                if ((Test-Path $out) -and ((Get-Item $out).Length -gt $m.min)) { Write-Host "$($m.name) ok"; $ok = $true; break }
-                Write-Host "$($m.name) retry $i"; Start-Sleep -Seconds (5 * $i)
-              }
-              if ($ok) { break }
-            }
-            if (-not $ok) { Write-Host "::warning::$($m.name) 下载失败，安装包将不含该清洗步骤（软件会自动跳过）" }
-          }
+          Write-Host "UVR param jsons staged（模型改为首次使用时按需下载，不进安装包）"
 
       - name: Fetch roformer model
         shell: pwsh
@@ -227,39 +201,13 @@ jobs:
           echo "::warning::separator 模型下载失败，dmg 将不含 MDX23C"
           echo "not bundled" > src-tauri/resources/separator/README.txt
 
-      - name: Fetch UVR clean models (dereverb / deharmony / denoise)
+      - name: Stage UVR param jsons
         shell: pwsh
-        continue-on-error: true
         run: |
-          $dir = "src-tauri/resources/upstream/uvr5_models"
           $params = "src-tauri/resources/upstream/vr_modelparams"
-          New-Item -ItemType Directory -Force $dir | Out-Null
           New-Item -ItemType Directory -Force $params | Out-Null
           Copy-Item "src-tauri/uvr_modelparams/*.json" $params -Force
-          $models = @(
-            @{ name = "UVR-DeEcho-DeReverb.pth"; min = 200MB; urls = @(
-                "https://hf-mirror.com/lorneluo/uvr5/resolve/main/models/VR_Models/UVR-DeEcho-DeReverb.pth",
-                "https://huggingface.co/lorneluo/uvr5/resolve/main/models/VR_Models/UVR-DeEcho-DeReverb.pth") },
-            @{ name = "6_HP-Karaoke-UVR.pth"; min = 110MB; urls = @(
-                "https://hf-mirror.com/jaman21/uvr/resolve/main/vr/6_HP-Karaoke-UVR.pth",
-                "https://huggingface.co/jaman21/uvr/resolve/main/vr/6_HP-Karaoke-UVR.pth") },
-            @{ name = "UVR-DeNoise.pth"; min = 110MB; urls = @(
-                "https://hf-mirror.com/jaman21/uvr/resolve/main/vr/UVR-DeNoise.pth",
-                "https://huggingface.co/jaman21/uvr/resolve/main/vr/UVR-DeNoise.pth") }
-          )
-          foreach ($m in $models) {
-            $out = Join-Path $dir $m.name
-            $ok = $false
-            foreach ($url in $m.urls) {
-              for ($i = 1; $i -le 3; $i++) {
-                curl.exe -L --retry 3 --retry-all-errors --connect-timeout 30 -o $out $url
-                if ((Test-Path $out) -and ((Get-Item $out).Length -gt $m.min)) { Write-Host "$($m.name) ok"; $ok = $true; break }
-                Write-Host "$($m.name) retry $i"; Start-Sleep -Seconds (5 * $i)
-              }
-              if ($ok) { break }
-            }
-            if (-not $ok) { Write-Host "::warning::$($m.name) 下载失败，安装包将不含该清洗步骤（软件会自动跳过）" }
-          }
+          Write-Host "UVR param jsons staged（模型改为首次使用时按需下载，不进安装包）"
 
       - name: Fetch roformer model
         continue-on-error: true
