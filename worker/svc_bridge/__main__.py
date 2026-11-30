@@ -263,6 +263,10 @@ def _dispatch(argv: Optional[List[str]] = None) -> int:
             preprocess_argv.append("--use-diff")
         if args.vol_aug:
             preprocess_argv.append("--vol-aug")
+        if getattr(args, "tiny", False):
+            preprocess_argv.append("--tiny")
+        if getattr(args, "loudness_match", False):
+            preprocess_argv.append("--loudness-match")
         if args.manifest:
             preprocess_argv.extend(["--manifest", str(args.manifest)])
         return preprocess.main(preprocess_argv)

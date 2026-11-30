@@ -329,6 +329,9 @@ def run_train(
         "SVCSTUDIO_UPSTREAM_DIR": str(Path(upstream)),
         "PYTHONUTF8": "1",
         "PYTHONIOENCODING": "utf-8",
+        # 必须无缓冲：上游崩溃时，缓冲里的 traceback 会随进程一起丢失，
+        # 用户只看到「训练失败」而没有任何原因（实测 tiny 配置就是这样静默退出的）。
+        "PYTHONUNBUFFERED": "1",
     }
 
     def send(event: Dict[str, Any]) -> None:
