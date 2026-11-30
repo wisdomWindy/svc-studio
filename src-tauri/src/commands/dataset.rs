@@ -580,11 +580,15 @@ pub fn dataset_prepare(
     state: State<'_, AppPaths>,
     project_id: String,
     separate: Option<bool>,
+    clean_steps: Option<String>,
 ) -> AppResult<()> {
     use tauri::Emitter;
 
     let handle = app.clone();
     let separate = separate.unwrap_or(true);
+    // 默认「去混响 + 去和声」：混响尾巴和伴唱都会被模型当音色学进去。
+    // 降噪默认关：实测它会拉低 DNSMOS OVRL（2.93 → 2.02），需要时再开。
+    let clean_steps = clean_steps.unwrap_or_else(|| "dereverb,deharmony".to_string());
     // 先确认 python 可用，避免异步启动后才发现环境问题
     let python = crate::commands::settings::python_for_state(&state)?;
     // 互斥锁在这里**同步**获取：连点两次也只会有一次真正启动。
@@ -613,7 +617,7 @@ pub fn dataset_prepare(
                 "跳过分离"
             },
         );
-        let result = run_prepare(python, root, separate, &handle2).await;
+        let result = run_prepare(python, root, separate, &clean_steps, &handle2).await;
         match result {
             Ok(value) => {
                 handle
@@ -679,6 +683,36 @@ fn raw_signature(root: &Path) -> serde_json::Value {
         }
     }
     serde_json::json!({ "files": count, "newestMs": newest as u64 })
+}
+
+/// 清洗步骤 → 模型文件名（与 worker 的 uvr_clean.STEP_MODELS 保持一致）
+const CLEAN_MODELS: &[(&str, &str)] = &[
+    ("dereverb", "UVR-DeEcho-DeReverb"),
+    ("deharmony", "6_HP-Karaoke-UVR"),
+    ("denoise", "UVR-DeNoise"),
+];
+
+/// 哪些清洗步骤的模型真的在磁盘上（`resources/upstream/uvr5_models`，含子目录）。
+fn available_clean_steps() -> Vec<String> {
+    let base = crate::core::runtime::resolve_upstream_dir().join("uvr5_models");
+    CLEAN_MODELS
+        .iter()
+        .filter(|(_, model)| {
+            [".pth", ".ckpt"]
+                .iter()
+                .any(|ext| base.join(format!("{model}{ext}")).is_file())
+                || std::fs::read_dir(&base).is_ok_and(|entries| {
+                    entries.flatten().any(|e| {
+                        let p = e.path();
+                        p.is_dir()
+                            && [".pth", ".ckpt"].iter().any(|ext| {
+                                p.join(format!("{model}{ext}")).is_file()
+                            })
+                    })
+                })
+        })
+        .map(|(step, _)| step.to_string())
+        .collect()
 }
 
 fn write_dataset_state(root: &Path, result: &serde_json::Value, separate: bool) {
@@ -857,6 +891,7 @@ async fn run_prepare(
     python: std::path::PathBuf,
     root: std::path::PathBuf,
     separate: bool,
+    clean_steps: &str,
     app: &tauri::AppHandle,
 ) -> AppResult<serde_json::Value> {
     use tauri::Emitter;
@@ -899,6 +934,68 @@ async fn run_prepare(
                 "SVC-3001",
                 "人声分离失败",
                 format!("{sep_failed} 个文件分离失败"),
+            )));
+        }
+    }
+
+    // 去混响 / 去和声 / 降噪：在转换和切片之前做，只处理 *.vocals.wav
+    let mut clean_report = serde_json::Value::Null;
+    // 模型没装就跳过（老安装、CI 取资源失败的构建），不能因此让整个处理失败
+    let available = available_clean_steps();
+    let requested: Vec<&str> = clean_steps
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let usable: Vec<&str> = requested
+        .iter()
+        .copied()
+        .filter(|s| available.iter().any(|a| a == s))
+        .collect();
+    let clean_steps_effective = usable.join(",");
+    if !requested.is_empty() && usable.is_empty() {
+        stage("clean", "跳过清洗：清洗模型未安装");
+    } else if usable.len() < requested.len() {
+        stage(
+            "clean",
+            &format!("部分清洗模型未安装，只执行 {}", clean_steps_effective),
+        );
+    }
+    if !clean_steps_effective.is_empty() {
+        let labels = clean_steps_effective
+            .split(',')
+            .map(|s| match s.trim() {
+                "dereverb" => "去混响",
+                "deharmony" => "去和声",
+                "denoise" => "降噪",
+                other => other,
+            })
+            .collect::<Vec<_>>()
+            .join(" / ");
+        stage("clean", &format!("清洗人声（{labels}）…"));
+        let device = if crate::commands::train::detect_vram_mb().is_some() {
+            "cuda"
+        } else {
+            "cpu"
+        };
+        clean_report = run_streaming(
+            &python,
+            &["dataset", "clean", "--root", &root_arg, "--steps", &clean_steps_effective, "--device", device],
+            app,
+            "clean",
+            "已清洗",
+        )
+        .await?;
+        let clean_failed = clean_report
+            .get("failed")
+            .and_then(|v| v.as_array())
+            .map(|v| v.len())
+            .unwrap_or(0);
+        if clean_failed > 0 {
+            return Err(Box::new(AppError::new(
+                "SVC-3001",
+                "人声清洗失败",
+                format!("{clean_failed} 个文件清洗失败，可先在设置里关掉清洗重试"),
             )));
         }
     }
@@ -985,6 +1082,9 @@ async fn run_prepare(
         "resampled": resampled.get("changed").cloned().unwrap_or(serde_json::Value::Null),
         // 分离质量（只报告：伴奏泄漏相关 + 人声占比）
         "separationQuality": sep_report.get("quality").cloned().unwrap_or(serde_json::Value::Null),
+        // 去混响/去和声/降噪的结果（逐文件步骤与耗时）
+        "cleaned": clean_report.get("cleaned").cloned().unwrap_or(serde_json::Value::Null),
+        "cleanSteps": clean_steps_effective,
         // 源文件带宽（−50dB 上限口径），与界面上的「素材带宽体检」同源
         "sourceBandwidth": source_bandwidth,
         "refinedKept": refined.get("keptFiles").cloned().unwrap_or(serde_json::Value::Null),

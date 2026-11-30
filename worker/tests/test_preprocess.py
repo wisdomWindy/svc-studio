@@ -68,6 +68,27 @@ def test_build_steps_arguments(project: Path, upstream: Path) -> None:
     assert all(s["cwd"] == project for s in steps)
 
 
+def test_build_steps_tiny_and_vol_aug(project: Path, upstream: Path) -> None:
+    """TINY 走 tiny 模板，必须同时开响度嵌入（config_tiny 依赖 vol 特征）。"""
+    steps = preprocess.build_steps(
+        str(project), str(upstream), vol_aug=True, tiny=True, python="py"
+    )
+    flist = steps[1]["argv"]
+    assert "--vol_aug" in flist
+    assert "--tiny" in flist
+
+
+def test_build_steps_loudness_match_omits_skip_flag(project: Path, upstream: Path) -> None:
+    """勾选响度匹配时不再传 --skip_loudnorm（默认跳过，交给 refine 归一化）。"""
+    default_steps = preprocess.build_steps(str(project), str(upstream), python="py")
+    assert "--skip_loudnorm" in default_steps[0]["argv"]
+
+    matched = preprocess.build_steps(
+        str(project), str(upstream), loudness_match=True, python="py"
+    )
+    assert "--skip_loudnorm" not in matched[0]["argv"]
+
+
 def test_run_chain_success_builds_manifest(project: Path, upstream: Path) -> None:
     dataset = project / "dataset" / "44k" / "spk"
 

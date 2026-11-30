@@ -412,6 +412,47 @@ pub fn train_reset(state: State<'_, AppPaths>, project_id: String) -> AppResult<
 /// so-vits-svc 的"底模"不是 pretrain 里的推理权重，而是**训练起点**：把它放进
 /// `logs/<model>` 后，上游会当作最新 checkpoint 续训（global_step=1）。
 /// 有了底座，少量/说话素材也能训出能唱的音色（歌唱能力来自底座）。
+/// 读取项目配置，推断该用哪套底座：
+/// - TINY（config_tiny，filter_channels 512）→ `tiny/vec768l12_vol_emb`
+/// - 响度嵌入 vol_embedding=true → `vec768l12/vol_emb`
+/// - 否则 → `vec768l12`
+///
+/// 底座和配置必须匹配：vol_emb 模型多一路音量输入，tiny 的通道数不同，
+/// 拿错底座会在 load_state_dict 时报 size mismatch。
+pub fn base_variant_for_project(root: &Path) -> &'static str {
+    let config = root.join("configs/config.json");
+    let Ok(text) = std::fs::read_to_string(&config) else {
+        return "vec768l12";
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return "vec768l12";
+    };
+    let model = value.get("model");
+    let encoder = model
+        .and_then(|m| m.get("speech_encoder"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("vec768l12");
+    // 内置底座只有 vec768l12 家族（标准 / vol_emb / tiny）。
+    // 换编码器时不能硬套，否则 load_state_dict 直接 size mismatch。
+    if encoder != "vec768l12" {
+        return "";
+    }
+    let vol = model
+        .and_then(|m| m.get("vol_embedding"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let filter_channels = model
+        .and_then(|m| m.get("filter_channels"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(768);
+    match (vol, filter_channels <= 512) {
+        (true, true) => "tiny/vec768l12_vol_emb",
+        (true, false) => "vec768l12/vol_emb",
+        (false, true) => "tiny/vec768l12",
+        (false, false) => "vec768l12",
+    }
+}
+
 pub fn base_model_dir(encoder: &str) -> std::path::PathBuf {
     crate::error::data_root()
         .unwrap_or_default()
@@ -463,21 +504,35 @@ pub fn seed_base_model(logs_dir: &Path, base_dir: &Path) -> AppResult<bool> {
 
 /// 底座状态：界面据此显示「底座已就绪 / 将从零训练」。
 #[tauri::command]
-pub fn train_base_info() -> AppResult<serde_json::Value> {
-    // 当前模板固定 vec768l12；其他编码器没有对应底座文件
-    let encoder = "vec768l12";
-    match base_model_info(encoder) {
+pub fn train_base_info(
+    state: State<'_, AppPaths>,
+    project_id: String,
+) -> AppResult<serde_json::Value> {
+    // 底座变体由项目配置决定：TINY → tiny/vec768l12_vol_emb；开响度嵌入 → vec768l12/vol_emb
+    let root = project_root(&state, &project_id)?;
+    let variant = base_variant_for_project(&root);
+    if variant.is_empty() {
+        return Ok(serde_json::json!({
+            "available": false,
+            "encoder": "unsupported",
+            "dir": "",
+            "gBytes": 0,
+            "dBytes": 0,
+            "reason": "该语音编码器没有内置底座，将从零训练（TINY 与响度嵌入底座只有 vec768l12）",
+        }));
+    }
+    match base_model_info(variant) {
         Some((dir, gb, db)) => Ok(serde_json::json!({
             "available": true,
-            "encoder": encoder,
+            "encoder": variant,
             "dir": dir.to_string_lossy().to_string(),
             "gBytes": gb,
             "dBytes": db,
         })),
         None => Ok(serde_json::json!({
             "available": false,
-            "encoder": encoder,
-            "dir": base_model_dir(encoder).to_string_lossy().to_string(),
+            "encoder": variant,
+            "dir": base_model_dir(variant).to_string_lossy().to_string(),
             "gBytes": 0,
             "dBytes": 0,
         })),
@@ -575,13 +630,32 @@ pub(crate) fn train_start_impl(
     // 底座已经会"唱"（海量歌唱数据预训练），你的数据只负责换音色——
     // 这正是 Applio/RVC 能用说话素材训出唱歌模型的原因。
     let mut seeded_base = false;
+    let mut base_variant = "";
     if !is_diffusion {
         let model_dir_name = if is_smoke { "_smoke" } else { "44k" };
         let logs_dir = root.join("logs").join(model_dir_name);
-        if let Some((base_dir, _, _)) = base_model_info("vec768l12") {
+        // 底座变体由配置决定：tiny / vol_emb / 标准，拿错会 size mismatch
+        let variant = base_variant_for_project(&root);
+        if let Some((base_dir, _, _)) = base_model_info(variant) {
             seeded_base = seed_base_model(&logs_dir, &base_dir)?;
+            if seeded_base {
+                base_variant = variant;
+            }
         }
     }
+
+    // 开始事件文案：底座变体随配置变化（tiny / vol_emb / 标准），要写清楚
+    let start_message = if is_smoke {
+        "开始冒烟训练（最多 100 步，eval_interval=50）".to_string()
+    } else if seeded_base {
+        format!(
+            "开始训练（已载入预训练底座 {base_variant}，从第 1 步微调；底座提供歌唱能力，数据只换音色）"
+        )
+    } else if legacy_checkpoints(&root) > 0 {
+        "开始训练（自动加载最新 checkpoint 续训）".to_string()
+    } else {
+        "开始训练（首次训练，从第 0 步开始；之后可从最新 checkpoint 续训）".to_string()
+    };
 
     state.db.with(|c| {
         jobs::create(
@@ -603,16 +677,7 @@ pub(crate) fn train_start_impl(
             &jobs::NewJobEvent {
                 level: "info",
                 code: None,
-                message: if is_smoke {
-                    "开始冒烟训练（最多 100 步，eval_interval=50）"
-                } else if seeded_base {
-                    "开始训练（已载入预训练底座 vec768l12，从第 1 步微调；底座提供歌唱能力，数据只换音色）"
-                } else if legacy_checkpoints(&root) > 0 {
-                    "开始训练（自动加载最新 checkpoint 续训）"
-                } else {
-                    // 没有任何 checkpoint 时说"续训"会误导：这是首次训练，从第 0 步开始
-                    "开始训练（首次训练，从第 0 步开始；之后可从最新 checkpoint 续训）"
-                },
+                message: &start_message,
                 data_json: None,
                 ts: &now,
             },
@@ -915,7 +980,7 @@ fn pick_free_port(preferred: u16) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use super::seed_base_model;
+    use super::{base_variant_for_project, seed_base_model};
     use std::path::PathBuf;
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -936,6 +1001,36 @@ mod tests {
     fn write_checkpoint(dir: &std::path::Path, name: &str) {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join(name), b"trained").unwrap();
+    }
+
+    fn write_config(dir: &std::path::Path, encoder: &str, vol: bool, filter_channels: u64) {
+        std::fs::create_dir_all(dir.join("configs")).unwrap();
+        let cfg = serde_json::json!({
+            "model": {
+                "speech_encoder": encoder,
+                "vol_embedding": vol,
+                "filter_channels": filter_channels,
+            }
+        });
+        std::fs::write(dir.join("configs/config.json"), cfg.to_string()).unwrap();
+    }
+
+    #[test]
+    fn base_variant_matches_config() {
+        let dir = temp_dir("variant");
+        // 标准 768l12
+        write_config(&dir, "vec768l12", false, 768);
+        assert_eq!(base_variant_for_project(&dir), "vec768l12");
+        // 响度嵌入
+        write_config(&dir, "vec768l12", true, 768);
+        assert_eq!(base_variant_for_project(&dir), "vec768l12/vol_emb");
+        // TINY（filter_channels 512 + vol_emb）
+        write_config(&dir, "vec768l12", true, 512);
+        assert_eq!(base_variant_for_project(&dir), "tiny/vec768l12_vol_emb");
+        // 其他编码器没有内置底座
+        write_config(&dir, "hubertsoft", false, 768);
+        assert_eq!(base_variant_for_project(&dir), "");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

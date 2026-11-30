@@ -65,6 +65,8 @@ def build_steps(
     num_processes: int = 1,
     use_diff: bool = False,
     vol_aug: bool = False,
+    tiny: bool = False,
+    loudness_match: bool = False,
     python: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     # 必须用当前解释器（内置运行时），不能用 PATH 里的 python：
@@ -80,10 +82,16 @@ def build_steps(
     except Exception:  # noqa: BLE001
         pass
 
-    resample = [py, str(up / "resample.py"), "--sr2", "44100", "--skip_loudnorm"]
+    # 响度匹配默认关闭（--skip_loudnorm）：refine 会把切片统一到 -20 dBFS，
+    # 两套归一化叠加会让音量忽大忽小。勾选「响度匹配」时才交给上游。
+    resample = [py, str(up / "resample.py"), "--sr2", "44100"]
+    if not loudness_match:
+        resample.append("--skip_loudnorm")
     flist = [py, str(up / "preprocess_flist_config.py"), "--speech_encoder", encoder]
     if vol_aug:
         flist.append("--vol_aug")
+    if tiny:
+        flist.append("--tiny")
     hubert = [
         py,
         str(up / "preprocess_hubert_f0.py"),
@@ -274,6 +282,8 @@ def run_chain(
     num_processes: int = 1,
     use_diff: bool = False,
     vol_aug: bool = False,
+    tiny: bool = False,
+    loudness_match: bool = False,
     runner: Optional[Runner] = None,
     manifest_path: Optional[str] = None,
     events: bool = False,
@@ -286,7 +296,7 @@ def run_chain(
         prune_short(str(Path(project) / "dataset" / "44k"), 1.0)
     except Exception:  # noqa: BLE001
         pass
-    steps = build_steps(project, upstream, encoder, f0, num_processes, use_diff, vol_aug)
+    steps = build_steps(project, upstream, encoder, f0, num_processes, use_diff, vol_aug, tiny, loudness_match)
     env = {
         "PYTHONPATH": str(Path(upstream)) + os.pathsep + os.environ.get("PYTHONPATH", ""),
         "SVCSTUDIO_UPSTREAM_DIR": str(Path(upstream)),
@@ -388,6 +398,8 @@ def run_chain(
             "numProcesses": num_processes,
             "useDiff": use_diff,
             "volAug": vol_aug,
+        "tiny": tiny,
+        "loudnessMatch": loudness_match,
         },
         "steps": executed,
         "failedStep": failed_step,
@@ -418,6 +430,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--num-processes", type=int, default=1)
     parser.add_argument("--use-diff", action="store_true")
     parser.add_argument("--vol-aug", action="store_true")
+    parser.add_argument("--tiny", action="store_true", help="TINY 训练（实时专用，需要 --vol-aug）")
+    parser.add_argument("--loudness-match", action="store_true", help="预处理时做响度匹配（默认跳过，交给 refine）")
     parser.add_argument("--manifest", default="")
     parser.add_argument("--events", action="store_true", help="逐步输出进度事件")
     args = parser.parse_args(argv)
@@ -430,6 +444,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         args.num_processes,
         args.use_diff,
         args.vol_aug,
+        args.tiny,
+        args.loudness_match,
         manifest_path=args.manifest or None,
         events=bool(getattr(args, "events", False)),
     )

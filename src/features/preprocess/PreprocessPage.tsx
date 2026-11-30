@@ -1,4 +1,8 @@
 import { useEffect, useState } from "react";
+
+/// 上游 preprocess_flist_config 支持的编码器（TINY 只有 vec768l12 底座）
+const ENCODERS = ["vec768l12", "hubertsoft", "whisper-ppg", "vec256l9", "cnhubertlarge"] as const;
+const F0_PREDICTORS = ["rmvpe", "crepe", "harvest", "dio", "pm", "fcpe"] as const;
 import { PageHeader } from "@/components/PageHeader";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { Button } from "@/components/ui/Button";
@@ -27,6 +31,18 @@ export function PreprocessPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [useDiff, setUseDiff] = useState(false);
+  // 预处理参数链路：编码器 / F0 / 响度嵌入 / TINY / 响度匹配 / 进程数
+  const [encoder, setEncoder] = useState(project?.speechEncoder ?? "vec768l12");
+  const [f0, setF0] = useState(project?.f0Predictor ?? "rmvpe");
+  const [volAug, setVolAug] = useState(false);
+  const [tiny, setTiny] = useState(false);
+  const [loudnessMatch, setLoudnessMatch] = useState(false);
+  const [numProcesses, setNumProcesses] = useState(1);
+  useEffect(() => {
+    if (project?.speechEncoder) setEncoder(project.speechEncoder);
+    if (project?.f0Predictor) setF0(project.f0Predictor);
+  }, [project?.id, project?.speechEncoder, project?.f0Predictor]);
+
   const [gate, setGate] = useState<{ trainable: boolean; blocking: string[] } | null>(null);
   const [qc, setQc] = useState<{ exists: boolean; passed: boolean; blocking: number } | null>(null);
 
@@ -123,7 +139,15 @@ export function PreprocessPage() {
     setError(null);
     setMessage(null);
     try {
-      const job = await backend.preprocessStart(project.id, { useDiff, numProcesses: 1 });
+      const job = await backend.preprocessStart(project.id, {
+        useDiff,
+        volAug: volAug || tiny,
+        tiny,
+        loudnessMatch,
+        numProcesses,
+        encoder,
+        f0,
+      });
       setMessage(`已提交任务 ${job}，可在「任务」页查看进度`);
     } catch (e) {
       setError(toErrorText(e));
@@ -265,13 +289,92 @@ export function PreprocessPage() {
 
         <div className="rounded-lg border border-line bg-surface p-3.5">
           <div className="text-[13px] font-medium">选项</div>
+
+          <div className="mt-2 grid grid-cols-2 gap-2 text-[12px]">
+            <label className="block">
+              <span className="text-muted">语音编码器</span>
+              <select
+                className="mt-1 w-full rounded border border-line bg-surface px-2 py-1 text-[12px]"
+                value={encoder}
+                onChange={(e) => setEncoder(e.target.value)}
+              >
+                {ENCODERS.map((v) => (
+                  <option key={v} value={v}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="text-muted">F0 预测器</span>
+              <select
+                className="mt-1 w-full rounded border border-line bg-surface px-2 py-1 text-[12px]"
+                value={f0}
+                onChange={(e) => setF0(e.target.value)}
+              >
+                {F0_PREDICTORS.map((v) => (
+                  <option key={v} value={v}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
           <label className="mt-2 flex items-center gap-2 text-[12px] text-muted">
             <input type="checkbox" checked={useDiff} onChange={(e) => setUseDiff(e.target.checked)} />
             同时生成浅扩散产物（mel/vol）
           </label>
-          <p className="mt-2 text-[11px] leading-relaxed text-muted">
-            预处理进程数固定为 1：每个 worker 都会把语音编码器加载到 GPU，进程数直接吃显存。
-          </p>
+          <label className="mt-1 flex items-center gap-2 text-[12px] text-muted">
+            <input
+              type="checkbox"
+              checked={volAug}
+              onChange={(e) => {
+                setVolAug(e.target.checked);
+                if (!e.target.checked) setTiny(false);
+              }}
+            />
+            响度嵌入 / 音量增强（仅 vec768l12；TINY 必需）
+          </label>
+          <label className="mt-1 flex items-center gap-2 text-[12px] text-muted">
+            <input
+              type="checkbox"
+              checked={tiny}
+              onChange={(e) => {
+                setTiny(e.target.checked);
+                if (e.target.checked) setVolAug(true);
+              }}
+            />
+            TINY 训练（实时专用，通道数更小；勾选后自动打开响度嵌入）
+          </label>
+          <label className="mt-1 flex items-center gap-2 text-[12px] text-muted">
+            <input
+              type="checkbox"
+              checked={loudnessMatch}
+              onChange={(e) => setLoudnessMatch(e.target.checked)}
+            />
+            预处理时做响度匹配（默认跳过，交给切片后的 −20 dBFS 归一化）
+          </label>
+          <label className="mt-2 flex items-center gap-2 text-[12px] text-muted">
+            <span>进程数</span>
+            <input
+              type="number"
+              min={1}
+              max={4}
+              className="w-16 rounded border border-line bg-surface px-2 py-1 text-[12px] tabular"
+              value={numProcesses}
+              onChange={(e) =>
+                setNumProcesses(Math.min(4, Math.max(1, Number(e.target.value) || 1)))
+              }
+            />
+            <span className="text-[11px] text-faint">每个进程都会把编码器加载到 GPU，显存紧就留 1</span>
+          </label>
+
+          {tiny && encoder !== "vec768l12" && (
+            <p className="mt-2 text-[11px] text-warn">
+              TINY 的底座只有 vec768l12_vol_emb，编码器请选 vec768l12。
+            </p>
+          )}
           {assertion && (
             <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap rounded border border-line/60 p-2 text-[11px] text-muted">
               {JSON.stringify(assertion, null, 2)}

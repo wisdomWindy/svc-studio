@@ -43,11 +43,15 @@ export function TrainingPage() {
   } | null>(null);
 
   useEffect(() => {
+    if (!project?.id) {
+      setBaseInfo(null);
+      return;
+    }
     void backend
-      .trainBaseInfo()
+      .trainBaseInfo(project.id)
       .then(setBaseInfo)
       .catch(() => setBaseInfo(null));
-  }, []);
+  }, [project?.id]);
 
   useEffect(() => {
     const tick = () => void backend.gpuBusy().then(setGpuBusy).catch(() => setGpuBusy(false));

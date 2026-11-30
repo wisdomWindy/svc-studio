@@ -41,6 +41,12 @@ export function DatasetPage() {
   const [error, setError] = useState<string | null>(null);
   const [importNote, setImportNote] = useState<string | null>(null);
   const [separateVocals, setSeparateVocals] = useState(true);
+  // 清洗步骤：默认去混响 + 去和声（降噪实测会拉低 OVRL，默认关）
+  const [cleanSteps, setCleanSteps] = useState<string[]>(["dereverb", "deharmony"]);
+  const toggleClean = (step: string, on: boolean) =>
+    setCleanSteps((prev) =>
+      on ? [...new Set([...prev, step])] : prev.filter((s) => s !== step),
+    );
   const [bandwidth, setBandwidth] = useState<BandwidthReport | null>(null);
   // 处理状态：进入页面只做扫描+质检，绝不再自动分离/切片
   const [prepared, setPrepared] = useState<DatasetState | null>(null);
@@ -225,7 +231,7 @@ export function DatasetPage() {
       ).then((fn) => {
         unlisten = fn;
       });
-      void backend.datasetPrepare(projectId, separateVocals).catch((e) => {
+      void backend.datasetPrepare(projectId, separateVocals, cleanSteps.join(",")).catch((e) => {
         if (settled) return;
         settled = true;
         unlisten?.();
@@ -311,7 +317,7 @@ export function DatasetPage() {
     // 后端拿到锁后立刻标记，避免"处理中却能再点一次"的错觉
     setBusyOp("处理数据集");
     try {
-      void backend.datasetPrepare(project.id, separateVocals).catch((e) => {
+      void backend.datasetPrepare(project.id, separateVocals, cleanSteps.join(",")).catch((e) => {
         const text = toErrorText(e);
         // 竞态（刚好被别人抢到锁）不是错误，转为"正在处理"状态
         if (text.includes("SVC-3010")) {
@@ -401,6 +407,36 @@ export function DatasetPage() {
         />
         自动分离人声（去伴奏 / 背景音，UVR5 MDX23C；失败自动回退 Demucs；约 1 分钟音频 15 秒）
       </label>
+
+      {/* 分离只拿走伴奏；混响尾巴、伴唱、底噪会被模型当音色学进去（实测训练集 BAK 2.59） */}
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 pl-5 text-[12px] text-muted">
+        <span className="text-[11px] text-faint">清洗：</span>
+        <label className="flex items-center gap-1.5">
+          <input
+            type="checkbox"
+            checked={cleanSteps.includes("dereverb")}
+            onChange={(e) => toggleClean("dereverb", e.target.checked)}
+          />
+          去混响
+        </label>
+        <label className="flex items-center gap-1.5">
+          <input
+            type="checkbox"
+            checked={cleanSteps.includes("deharmony")}
+            onChange={(e) => toggleClean("deharmony", e.target.checked)}
+          />
+          去和声
+        </label>
+        <label className="flex items-center gap-1.5">
+          <input
+            type="checkbox"
+            checked={cleanSteps.includes("denoise")}
+            onChange={(e) => toggleClean("denoise", e.target.checked)}
+          />
+          降噪
+          <span className="text-[11px] text-faint">（默认关：会压低 OVRL）</span>
+        </label>
+      </div>
 
       {qcProgress && (
         <p className="mt-2 flex items-center gap-2 text-[12px] text-muted">

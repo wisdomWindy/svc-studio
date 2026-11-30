@@ -45,8 +45,19 @@ pub fn retry_job(state: State<'_, AppPaths>, id: String) -> AppResult<Job> {
             let use_diff = payload.get("useDiff").and_then(|v| v.as_bool());
             let vol_aug = payload.get("volAug").and_then(|v| v.as_bool());
             let num = payload.get("numProcesses").and_then(|v| v.as_i64());
+            // 重试必须沿用原参数：编码器/tiny/响度匹配都影响产物结构
+            let tiny = payload.get("tiny").and_then(|v| v.as_bool());
+            let loudness = payload.get("loudnessMatch").and_then(|v| v.as_bool());
+            let encoder = payload
+                .get("encoder")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let f0 = payload
+                .get("f0")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
             crate::commands::preprocess::preprocess_start_impl(
-                &state, project_id, use_diff, vol_aug, num,
+                &state, project_id, use_diff, vol_aug, num, tiny, loudness, encoder, f0,
             )?
         }
         "train_main" | "train_diff" => {

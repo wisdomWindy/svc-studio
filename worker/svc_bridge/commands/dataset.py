@@ -572,7 +572,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(prog="svc_bridge dataset")
-    parser.add_argument("action", choices=["scan", "qc", "slice", "resample", "assert", "convert", "separate", "finalize", "prune-short", "declick", "prune-quality", "refine", "bandwidth", "singing", "mos"])
+    parser.add_argument("action", choices=["scan", "qc", "slice", "resample", "assert", "convert", "separate", "clean", "finalize", "prune-short", "declick", "prune-quality", "refine", "bandwidth", "singing", "mos"])
     parser.add_argument("--root", required=True)
     parser.add_argument("--out", default="")
     parser.add_argument("--min-seconds", type=float, default=5.0)
@@ -587,6 +587,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--dedup-similarity", type=float, default=0.995)
     parser.add_argument("--target-rms-dbfs", type=float, default=-20.0)
     parser.add_argument("--no-normalize", action="store_true")
+    parser.add_argument(
+        "--steps",
+        default="dereverb,deharmony",
+        help="清洗步骤（逗号分隔）：dereverb 去混响 / deharmony 去和声 / denoise 降噪；空串表示跳过",
+    )
+    parser.add_argument("--device", default="cuda", help="清洗推理设备：cuda / cpu")
     parser.add_argument("--events", action="store_true", help="逐文件输出进度事件")
     parser.add_argument(
         "--keep-rejected",
@@ -656,6 +662,26 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .dataset_finalize import finalize_tree
 
         result = finalize_tree(args.root, on_progress=progress("finalize"))
+    elif args.action == "clean":
+        from .uvr_clean import clean_tree, parse_steps
+
+        try:
+            steps = parse_steps(args.steps)
+        except ValueError as exc:
+            rpc.emit(
+                "error",
+                code="SVC-3003",
+                message="清洗步骤配置有误",
+                cause=str(exc),
+                retriable=False,
+            )
+            return 1
+        result = clean_tree(
+            args.root,
+            steps=steps,
+            device=args.device,
+            on_progress=progress("clean"),
+        )
     elif args.action == "separate":
         from .dataset_separate import separate_tree
 

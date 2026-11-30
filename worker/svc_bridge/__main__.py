@@ -53,7 +53,7 @@ def _cmd_rpc(job_id: str) -> int:
 
 
 def _add_dataset(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("action", choices=["scan", "qc", "slice", "resample", "assert", "convert", "separate", "finalize", "prune-short", "declick", "prune-quality", "refine", "bandwidth", "singing", "mos"])
+    parser.add_argument("action", choices=["scan", "qc", "slice", "resample", "assert", "convert", "separate", "clean", "finalize", "prune-short", "declick", "prune-quality", "refine", "bandwidth", "singing", "mos"])
     parser.add_argument("--root", required=True)
     parser.add_argument("--out", default="")
     parser.add_argument("--min-seconds", type=float, default=5.0)
@@ -69,6 +69,12 @@ def _add_dataset(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--target-rms-dbfs", type=float, default=-20.0)
     parser.add_argument("--no-normalize", action="store_true")
     parser.add_argument("--events", action="store_true", help="逐文件输出进度事件")
+    parser.add_argument(
+        "--steps",
+        default="dereverb,deharmony",
+        help="清洗步骤（clean）：dereverb 去混响 / deharmony 去和声 / denoise 降噪",
+    )
+    parser.add_argument("--device", default="cuda", help="清洗推理设备：cuda / cpu")
     parser.add_argument(
         "--keep-rejected",
         action="store_true",
@@ -99,6 +105,12 @@ def _add_preprocess(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--num-processes", type=int, default=1)
     parser.add_argument("--use-diff", action="store_true")
     parser.add_argument("--vol-aug", action="store_true")
+    parser.add_argument("--tiny", action="store_true", help="TINY 训练（实时专用，需要 --vol-aug）")
+    parser.add_argument(
+        "--loudness-match",
+        action="store_true",
+        help="预处理时做响度匹配（默认跳过，交给 refine 统一响度）",
+    )
     parser.add_argument("--manifest", default="")
 
 

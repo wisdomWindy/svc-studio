@@ -1,0 +1,324 @@
+"""训练素材清洗：去混响 / 去和声 / 降噪（UVR VR Architecture）。
+
+为什么需要：分离只拿走伴奏，混响尾巴、和声/伴唱、底噪仍在人声里。
+它们会被模型当音色学进去，表现为长音发虚、齿音发沙（实测训练集 BAK 2.59）。
+
+实现来源：整合包 v4.8.1 的 `app.py::vr_separate`（基于 RVC 的 `uvr5_pack`），
+按原逻辑移植：
+- 去混响 / 降噪 → `lib_v5.nets_new.CascadedNet` + `4band_v3.json`（nout: DeReverb 64 / 其它 48）
+- 去和声       → `lib_v5.nets_61968KB.CascadedASPPNet` + `4band_v2.json`
+- De-Echo 系与 Karaoke 系的 primary/secondary 命名相反，需按模型名交换，否则人声/伴奏颠倒
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import sys
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+DEFAULT_STEPS: List[str] = ["dereverb", "deharmony", "denoise"]
+
+# 步骤 → UVR 模型文件名（不含扩展名）
+STEP_MODELS: Dict[str, str] = {
+    "dereverb": "UVR-DeEcho-DeReverb",
+    "deharmony": "6_HP-Karaoke-UVR",
+    "denoise": "UVR-DeNoise",
+}
+
+STEP_LABELS: Dict[str, str] = {
+    "dereverb": "去混响",
+    "deharmony": "去和声",
+    "denoise": "降噪",
+}
+
+
+def upstream_dir() -> Path:
+    env = os.environ.get("SVCSTUDIO_UPSTREAM_DIR", "").strip()
+    if env and Path(env).is_dir():
+        return Path(env)
+    # 从 worker 文件位置向上找 resources/upstream
+    here = Path(__file__).resolve()
+    for up in list(here.parents)[:7]:
+        candidate = up / "resources" / "upstream"
+        if (candidate / "uvr5_pack").is_dir():
+            return candidate
+    return Path(env) if env else here.parents[3]
+
+
+def find_model(name: str) -> Optional[Path]:
+    """在 upstream/uvr5_models（含子目录）里找模型文件。"""
+    base = upstream_dir() / "uvr5_models"
+    for ext in (".pth", ".ckpt", ".onnx"):
+        direct = base / f"{name}{ext}"
+        if direct.is_file():
+            return direct
+        if base.is_dir():
+            for sub in base.iterdir():
+                cand = sub / f"{name}{ext}"
+                if sub.is_dir() and cand.is_file():
+                    return cand
+    return None
+
+
+def _load_uvr5_modules():
+    """把 uvr5_pack 加进 sys.path，返回 (Nets, CascadedNet, spec_utils, ModelParameters, inference)。"""
+    pack_dir = upstream_dir() / "uvr5_pack"
+    if not pack_dir.is_dir():
+        raise RuntimeError(f"缺少 uvr5_pack：{pack_dir}")
+    if str(pack_dir) not in sys.path:
+        sys.path.insert(0, str(pack_dir))
+    from lib_v5 import nets_61968KB as Nets  # noqa: PLC0415
+    from lib_v5 import spec_utils  # noqa: PLC0415
+    from lib_v5.model_param_init import ModelParameters  # noqa: PLC0415
+    from lib_v5.nets_new import CascadedNet  # noqa: PLC0415
+
+    # 上游根目录也有 utils.py，用 importlib 直接加载 uvr5_pack/utils.py 避免撞名
+    spec = importlib.util.spec_from_file_location("uvr5_pack_utils", str(pack_dir / "utils.py"))
+    if spec is None or spec.loader is None:
+        raise RuntimeError("无法加载 uvr5_pack/utils.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return Nets, CascadedNet, spec_utils, ModelParameters, mod.inference
+
+
+def separate_vr(
+    src: Path, dest_dir: Path, model_name: str, device: str = "cuda"
+) -> Dict[str, Any]:
+    """用 VR 模型分离一条音频，返回 {vocals, other, seconds, model}。
+
+    命名遵循整合包逻辑：De-Echo/DeNoise 的 pred 是人声；Karaoke 系需要交换。
+    """
+    import librosa
+    import numpy as np
+    import soundfile as sf
+    import torch
+
+    model_path = find_model(model_name)
+    if model_path is None:
+        raise RuntimeError(f"找不到模型：{model_name}（应放在 upstream/uvr5_models）")
+
+    Nets, CascadedNet, spec_utils, ModelParameters, inference = _load_uvr5_modules()
+    is_decho = "De-Echo" in model_name or "DeEcho" in model_name
+    is_denoise = "DeNoise" in model_name
+    pack_dir = upstream_dir() / "uvr5_pack" / "lib_v5" / "modelparams"
+
+    if is_decho or is_denoise:
+        mp = ModelParameters(str(pack_dir / "4band_v3.json"))
+        nout = 64 if "DeReverb" in model_name else 48
+        model = CascadedNet(mp.param["bins"] * 2, nout)
+    else:
+        mp = ModelParameters(str(pack_dir / "4band_v2.json"))
+        model = Nets.CascadedASPPNet(mp.param["bins"] * 2)
+
+    state = torch.load(str(model_path), map_location="cpu")
+    model.load_state_dict(state)
+    model.eval()
+    if device == "cpu":
+        # oneDNN 的 conv 在这个 vendored 网络上会触发 access violation（实测 0xC0000005），
+        # 关掉 mkldnn 走原生实现，慢一些但稳定。
+        torch.backends.mkldnn.enabled = False
+    model.to(device)
+
+    # 解码成模型要求的采样率与立体声
+    target_sr = int(round(float(mp.param["band"][len(mp.param["band"])]["sr"])))
+    from svc_bridge.commands import source_gate
+
+    wav = source_gate.decode_mono(src)
+    if wav is None:
+        raise RuntimeError(f"无法解码：{src}")
+    samples = np.frombuffer(wav.samples.tobytes(), dtype="<i2").astype(np.float32) / 32768.0
+    if wav.sample_rate != target_sr:
+        samples = librosa.resample(samples, orig_sr=wav.sample_rate, target_sr=target_sr)
+    X_wave = np.asfortranarray([samples, samples])
+
+    bands_n = len(mp.param["band"])
+    X_spec_s: Dict[int, Any] = {}
+    input_high_end = None
+    input_high_end_h = 0
+    wav_next = X_wave
+    for d in range(bands_n, 0, -1):
+        bp = mp.param["band"][d]
+        if d == bands_n:
+            wav_d = X_wave
+        else:
+            wav_d = librosa.core.resample(
+                wav_next,
+                orig_sr=mp.param["band"][d + 1]["sr"],
+                target_sr=bp["sr"],
+                res_type=bp["res_type"],
+            )
+        wav_next = wav_d
+        X_spec_s[d] = spec_utils.wave_to_spectrogram_mt(
+            wav_d, bp["hl"], bp["n_fft"], mp.param["mid_side"], mp.param["mid_side_b2"], mp.param["reverse"]
+        )
+        if d == bands_n and mp.param.get("high_end_process", "mirroring") != "none":
+            input_high_end_h = (bp["n_fft"] // 2 - bp["crop_stop"]) + (
+                mp.param["pre_filter_stop"] - mp.param["pre_filter_start"]
+            )
+            input_high_end = X_spec_s[d][
+                :, bp["n_fft"] // 2 - input_high_end_h : bp["n_fft"] // 2, :
+            ]
+
+    X_spec_m = spec_utils.combine_spectrograms(X_spec_s, mp)
+    aggressiveness = {"value": 0.2, "split_bin": mp.param["band"][1]["crop_stop"]}
+    # window_size 越小越省内存（CPU 上尤其明显），512 是整合包的默认值
+    window = int(os.environ.get("SVCSTUDIO_UVR_WINDOW", "512") or 512)
+    data = {
+        "postprocess": False,
+        "tta": False,
+        "window_size": window,
+        "agg": 20,
+        "high_end_process": "mirroring",
+    }
+
+    with torch.no_grad():
+        pred, X_mag, X_phase = inference(X_spec_m, device, model, aggressiveness, data)
+
+    y_spec_m = pred * X_phase
+    v_spec_m = X_spec_m - y_spec_m
+
+    if is_decho or is_denoise:
+        vocal_spec, other_spec = y_spec_m, v_spec_m
+    else:
+        vocal_spec, other_spec = v_spec_m, y_spec_m
+    # Karaoke 系：主唱与和声的命名相反
+    if "karaoke" in model_name.lower():
+        vocal_spec, other_spec = other_spec, vocal_spec
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    vocals = dest_dir / f"{src.stem}.{model_name}.vocal.wav"
+    if input_high_end is not None:
+        hi_v = spec_utils.mirroring(data["high_end_process"], vocal_spec, input_high_end, mp)
+        wav_vocal = spec_utils.cmb_spectrogram_to_wave(vocal_spec, mp, input_high_end_h, hi_v)
+    else:
+        wav_vocal = spec_utils.cmb_spectrogram_to_wave(vocal_spec, mp)
+
+    # 只保留人声，并且落成单声道：下游 convert 本来就要求 44.1k 单声道，
+    # 立体声会白白多占一倍磁盘（实测 6 秒切片 492KB → 1965KB）。
+    arr = np.asarray(wav_vocal)
+    if arr.ndim == 2:
+        arr = arr.mean(axis=0)
+    sf.write(str(vocals), arr, mp.param["sr"], subtype="PCM_16")
+
+    del model
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return {
+        "vocals": vocals,
+        "seconds": round(len(samples) / target_sr, 2),
+        "model": model_name,
+        "sampleRate": mp.param["sr"],
+    }
+
+
+def available_steps() -> List[str]:
+    """当前安装里真正可用的清洗步骤（模型文件存在）。"""
+    return [step for step, model in STEP_MODELS.items() if find_model(model) is not None]
+
+
+def parse_steps(raw: str) -> List[str]:
+    """解析 `--steps dereverb,deharmony`（未知步骤直接报错，避免静默跳过）。"""
+    if not raw or raw.strip() in ("", "none", "off"):
+        return []
+    out: List[str] = []
+    for part in raw.replace(";", ",").split(","):
+        key = part.strip().lower()
+        if not key:
+            continue
+        if key not in STEP_MODELS:
+            raise ValueError(f"未知清洗步骤：{key}（可选：{', '.join(STEP_MODELS)}）")
+        if key not in out:
+            out.append(key)
+    return out
+
+
+def clean_file(
+    src: Path,
+    steps: List[str],
+    device: str = "cuda",
+    work_dir: Optional[Path] = None,
+    on_step: Optional[Callable[[str, int, int], None]] = None,
+) -> Dict[str, Any]:
+    """按顺序清洗一条人声；返回最终文件与每步耗时。"""
+    import shutil
+    import tempfile
+    import time
+
+    if not steps:
+        return {"output": src, "applied": [], "elapsed": {}}
+
+    tmp = Path(work_dir) if work_dir else Path(tempfile.mkdtemp(prefix="uvr-clean-"))
+    tmp.mkdir(parents=True, exist_ok=True)
+    current = src
+    applied: List[str] = []
+    elapsed: Dict[str, float] = {}
+    try:
+        for index, step in enumerate(steps, 1):
+            if on_step is not None:
+                on_step(step, index, len(steps))
+            t0 = time.time()
+            result = separate_vr(current, tmp / step, STEP_MODELS[step], device)
+            elapsed[step] = round(time.time() - t0, 1)
+            applied.append(step)
+            current = result["vocals"]
+        out = tmp / f"{src.stem}.clean.wav"
+        shutil.copyfile(current, out)
+        return {"output": out, "applied": applied, "elapsed": elapsed, "work": tmp}
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+
+
+def clean_tree(
+    root: str,
+    steps: Optional[List[str]] = None,
+    device: str = "cuda",
+    on_progress: Optional[Callable[[int, int], None]] = None,
+) -> Dict[str, Any]:
+    """清洗目录下所有 `*.vocals.wav`（原地替换，原文件备份到 `_clean_backup/`）。"""
+    import shutil
+    import tempfile
+
+    base = Path(root)
+    chosen = steps if steps is not None else list(DEFAULT_STEPS)
+    targets = sorted(p for p in base.rglob("*.vocals.wav") if p.is_file())
+    report: Dict[str, Any] = {
+        "schema": "svcstudio.dataset.clean/1",
+        "steps": chosen,
+        "cleaned": [],
+        "failed": [],
+        "skipped": [],
+    }
+    if not chosen:
+        report["skipped"] = [str(p) for p in targets]
+        return report
+    if not targets:
+        return report
+
+    total = len(targets)
+    if on_progress is not None:
+        on_progress(0, total)
+    backup_root = base / "_clean_backup"
+
+    for done, src in enumerate(targets, 1):
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                result = clean_file(src, chosen, device, Path(tmpdir))
+                backup = backup_root / src.parent.name
+                backup.mkdir(parents=True, exist_ok=True)
+                if not (backup / src.name).is_file():
+                    shutil.copyfile(src, backup / src.name)
+                shutil.copyfile(result["output"], src)
+                report["cleaned"].append(
+                    {"relPath": str(src.relative_to(base)), "steps": result["applied"], "elapsed": result["elapsed"]}
+                )
+        except Exception as exc:  # noqa: BLE001
+            report["failed"].append({"relPath": str(src.relative_to(base)), "error": f"{type(exc).__name__}: {exc}"})
+        finally:
+            if on_progress is not None:
+                on_progress(done, total)
+
+    report["seconds"] = None
+    return report

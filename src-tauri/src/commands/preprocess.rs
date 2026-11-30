@@ -75,6 +75,9 @@ fn record_failure(db: &Arc<Db>, job: &str, code: &str, message: &str) {
     let _ = db.with(|c| jobs::set_status(c, job, "failed", Some(code), &now));
 }
 
+// 预处理选项较多（编码器 / F0 / TINY / 响度嵌入 / 响度匹配 / 进程数），
+// 逐项传参比嵌套对象更贴合 Tauri 的 camelCase 调用约定，故显式允许参数数量。
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn preprocess_start(
     state: State<'_, AppPaths>,
@@ -82,17 +85,36 @@ pub fn preprocess_start(
     use_diff: Option<bool>,
     vol_aug: Option<bool>,
     num_processes: Option<i64>,
+    tiny: Option<bool>,
+    loudness_match: Option<bool>,
+    encoder: Option<String>,
+    f0: Option<String>,
 ) -> AppResult<String> {
-    preprocess_start_impl(&state, project_id, use_diff, vol_aug, num_processes)
+    preprocess_start_impl(
+        &state,
+        project_id,
+        use_diff,
+        vol_aug,
+        num_processes,
+        tiny,
+        loudness_match,
+        encoder,
+        f0,
+    )
 }
 
 /// 内部实现：不依赖 tauri State，供重试调度直接调用。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn preprocess_start_impl(
     state: &AppPaths,
     project_id: String,
     use_diff: Option<bool>,
     vol_aug: Option<bool>,
     num_processes: Option<i64>,
+    tiny: Option<bool>,
+    loudness_match: Option<bool>,
+    encoder_override: Option<String>,
+    f0_override: Option<String>,
 ) -> AppResult<String> {
     crate::core::gate::require_from(&state.doctor)?;
     let root = project_root(state, &project_id)?;
@@ -144,11 +166,21 @@ pub(crate) fn preprocess_start_impl(
     let run = run_id();
     let now = now_iso();
     let use_diff = use_diff.unwrap_or(false);
-    let vol_aug = vol_aug.unwrap_or(false);
-    // 4.8.1 的 preprocess_hubert_f0 每个进程都会把语音编码器加载到 GPU，
-    // 进程数 >1 时显存被同时占用，实测会直接崩掉（产物只写出一部分）。
-    let procs = 1i64;
-    let _ = num_processes;
+    // TINY 依赖音量特征（config_tiny 里 vol_embedding=true），必须顺带开响度嵌入
+    let tiny = tiny.unwrap_or(false);
+    let vol_aug = vol_aug.unwrap_or(false) || tiny;
+    // 响度匹配默认关：refine 已统一到 -20 dBFS，两套归一化叠加会让音量忽大忽小
+    let loudness_match = loudness_match.unwrap_or(false);
+    // 编码器/f0 可覆盖项目默认值（预处理参数链路：UI → 任务元数据 → worker argv）
+    let encoder = encoder_override
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| project.speech_encoder.clone());
+    let f0 = f0_override
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| project.f0_predictor.clone());
+    // 进程数默认 1：4.8.1 的 preprocess_hubert_f0 每个进程都会把编码器加载进 GPU，
+    // 显存不足时会崩。显式指定时按 1..=4 生效（4.8.1 对 12G 显存也建议 2）。
+    let procs = num_processes.unwrap_or(1).clamp(1, 4);
 
     state.db.with(|c| {
         jobs::create(
@@ -159,9 +191,11 @@ pub(crate) fn preprocess_start_impl(
             &serde_json::json!({
                 "useDiff": use_diff,
                 "volAug": vol_aug,
+                "tiny": tiny,
+                "loudnessMatch": loudness_match,
                 "numProcesses": procs,
-                "encoder": project.speech_encoder,
-                "f0": project.f0_predictor,
+                "encoder": encoder,
+                "f0": f0,
             })
             .to_string(),
             &now,
@@ -191,8 +225,6 @@ pub(crate) fn preprocess_start_impl(
         .to_string();
     let project_for_task = project_id.clone();
 
-    let encoder = project.speech_encoder.clone();
-    let f0 = project.f0_predictor.clone();
     let job_for_task = job.clone();
     let run_for_task = run.clone();
     let dataset_for_task = dataset_id.clone();

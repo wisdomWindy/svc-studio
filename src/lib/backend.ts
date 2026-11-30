@@ -129,10 +129,10 @@ export const backend = {
       "dataset_import",
       { projectId, paths },
     ),
-  datasetPrepare: (projectId: string, separate = true) =>
+  datasetPrepare: (projectId: string, separate = true, cleanSteps = "dereverb,deharmony") =>
     call<{ separated: unknown[]; separatedSeconds: number | null; converted: unknown[]; skipped: unknown[]; sliced: unknown[]; resampled: unknown[]; keptCount: number | null; removedCount: number }>(
       "dataset_prepare",
-      { projectId, separate },
+      { projectId, separate, cleanSteps },
     ),
   // 扫描要遍历目录并读文件头，数据多时会超过默认 15s
   datasetScan: (projectId: string, timeoutMs = 0) =>
@@ -170,13 +170,25 @@ export const backend = {
 
   preprocessStart: (
     projectId: string,
-    opts: { useDiff?: boolean; volAug?: boolean; numProcesses?: number } = {},
+    opts: {
+      useDiff?: boolean;
+      volAug?: boolean;
+      numProcesses?: number;
+      tiny?: boolean;
+      loudnessMatch?: boolean;
+      encoder?: string;
+      f0?: string;
+    } = {},
   ) =>
     call<string>("preprocess_start", {
       projectId,
       useDiff: opts.useDiff ?? null,
       volAug: opts.volAug ?? null,
       numProcesses: opts.numProcesses ?? null,
+      tiny: opts.tiny ?? null,
+      loudnessMatch: opts.loudnessMatch ?? null,
+      encoder: opts.encoder ?? null,
+      f0: opts.f0 ?? null,
     }),
   preprocessManifest: (projectId: string) =>
     call<Record<string, unknown> | null>("preprocess_manifest", { projectId }),
@@ -194,9 +206,10 @@ export const backend = {
   trainStop: (jobId: string) => call<boolean>("train_stop", { jobId }),
   trainReset: (projectId: string) => call<string>("train_reset", { projectId }, 10 * 60 * 1000),
   /** 预训练底座（底模）状态：训练时若 logs 为空会自动种入，从第 1 步微调 */
-  trainBaseInfo: () =>
+  trainBaseInfo: (projectId: string) =>
     call<{ available: boolean; encoder: string; dir: string; gBytes: number; dBytes: number }>(
       "train_base_info",
+      { projectId },
     ),
   trainCheckpoints: (projectId: string) =>
     call<CheckpointInfo[]>("train_checkpoints", { projectId }),
