@@ -269,6 +269,15 @@ pub fn run() {
     install_panic_hook();
 
     tauri::Builder::default()
+        // 单实例必须**第一个**注册（官方要求）：第二次启动时不再开新进程，
+        // 而是把已有窗口拉到前台。否则会出现多个副本同时抢 GPU、写同一个数据库。
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = tauri::Manager::get_webview_window(app, "main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -380,4 +389,45 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod single_instance_tests {
+    /// 源码级守卫：单实例插件必须注册，且必须是**第一个** plugin。
+    ///
+    /// 真实问题：不注册时重复双击会开多个副本，各自抢 GPU、同时写同一个
+    /// studio.db，任务状态互相覆盖。Tauri 要求 single-instance 先于其它插件
+    /// 注册（否则第二个实例可能已经初始化了窗口/状态才被拦下）。
+    const SRC: &str = include_str!("lib.rs");
+
+    #[test]
+    fn single_instance_plugin_is_registered() {
+        assert!(
+            SRC.contains("tauri_plugin_single_instance::init"),
+            "必须注册单实例插件，否则会同时跑多个软件副本"
+        );
+    }
+
+    #[test]
+    fn single_instance_plugin_comes_first() {
+        let single = SRC.find("tauri_plugin_single_instance::init").expect("缺少单实例插件");
+        for other in ["tauri_plugin_dialog::init", "tauri_plugin_updater::Builder"] {
+            let pos = SRC.find(other).expect("缺少插件");
+            assert!(single < pos, "单实例插件必须第一个注册（现在排在 {other} 之后）");
+        }
+    }
+
+    #[test]
+    fn second_instance_focuses_main_window() {
+        // 第二个实例被拦下时要把已有窗口拉到前台，否则用户以为没反应
+        let idx = SRC.find("tauri_plugin_single_instance::init").expect("缺少单实例插件");
+        // 截到下一个插件注册为止，避免把后面的代码算进来
+        let end = SRC[idx..]
+            .find(".plugin(tauri_plugin_dialog::init())")
+            .map(|p| idx + p)
+            .unwrap_or(SRC.len());
+        let window = &SRC[idx..end];
+        assert!(window.contains("get_webview_window"), "应获取主窗口");
+        assert!(window.contains("set_focus"), "应把窗口拉到前台");
+    }
 }
