@@ -523,7 +523,13 @@ def run_train(
         except Exception:  # noqa: BLE001
             pass
         if proc.poll() is None:
-            proc.terminate()
+            # Windows 必须整棵进程树一起收：上游 train.py 用 mp.spawn 起训练子进程，
+            # 只 terminate 父进程会留下孤儿——实测停止后 20 分钟仍在训练、继续写
+            # checkpoint、继续占显存（GPU 从 1.2GB 涨到 7GB）。
+            if platform.system() == "Windows":
+                _kill_tree(proc)
+            else:
+                proc.terminate()
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
