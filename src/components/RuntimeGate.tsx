@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { backend } from "@/lib/backend";
 import { Button } from "@/components/ui/Button";
+import { AutoSetupPanel, deriveSetupSteps } from "@/components/AutoSetupPanel";
 import { isTauri } from "@/lib/api";
 import { toErrorText } from "@/lib/errors";
 
@@ -114,14 +115,11 @@ export function RuntimeGate({ onReady }: { onReady: () => void }) {
     }
   }
 
-  const stageText =
-    progress?.stage === "download"
-      ? `下载中 ${progress.percent ?? 0}%${progress.file ? `（${progress.file}）` : ""}`
-      : progress?.stage === "extract"
-        ? "校验并解压（约 3–5 分钟）"
-        : progress?.stage === "done"
-          ? "完成"
-          : "准备中…";
+  // 四步安装向导：阶段映射与整体进度由 deriveSetupSteps 负责（可单测）
+  const setup = deriveSetupSteps(
+    error ? "error" : busy === "download" ? (progress?.stage ?? "manifest") : null,
+    progress?.percent ?? 0,
+  );
 
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/80 p-6">
@@ -131,19 +129,25 @@ export function RuntimeGate({ onReady }: { onReady: () => void }) {
           安装包不含 Python 运行时（约 3.5GB）。点下面按钮自动下载并解压到数据目录，也可以手动选择已下载的 zip。
         </p>
 
-        {busy === "download" ? (
-          <div className="mt-3 rounded-lg border border-line bg-raised/40 p-3">
-            <div className="flex items-center justify-between text-[12px]">
-              <span>{stageText}</span>
-              <span className="tabular text-muted">{progress?.percent ?? 0}%</span>
-            </div>
-            <div className="mt-2 h-1.5 overflow-hidden rounded bg-line">
-              <div
-                className="h-full rounded bg-accent transition-all"
-                style={{ width: `${Math.min(100, progress?.percent ?? 2)}%` }}
-              />
-            </div>
-            <p className="mt-2 text-[11px] text-muted">下载期间不要关闭窗口；中断后可重试，已下载的部分会复用。</p>
+        {busy === "download" || error ? (
+          <div className="mt-3">
+            <AutoSetupPanel
+              steps={setup.steps}
+              percent={setup.percent}
+              caption={setup.caption}
+              error={error}
+              note="请保持 SVC Studio 开启。根据网络连接和电脑性能，这可能需要几分钟；中断后可重试，已下载的分卷会复用。"
+            />
+            {error && (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <Button variant="primary" disabled={!!busy} onClick={() => void download()}>
+                  重试自动下载
+                </Button>
+                <Button disabled={!!busy} onClick={() => void pick()}>
+                  选择本地 zip
+                </Button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -156,7 +160,7 @@ export function RuntimeGate({ onReady }: { onReady: () => void }) {
           </div>
         )}
 
-        {status.detectedPack && busy !== "download" && (
+        {status.detectedPack && busy !== "download" && !error && (
           <div className="mt-3 rounded-lg border border-line bg-raised/40 p-2.5 text-[12px]">
             检测到本地包：
             <span className="ml-1 break-all text-ink">{status.detectedPack}</span>
@@ -168,7 +172,6 @@ export function RuntimeGate({ onReady }: { onReady: () => void }) {
           </div>
         )}
 
-        {error && <p className="mt-2 whitespace-pre-wrap text-[12px] text-danger">{error}</p>}
         <p className="mt-3 text-[11px] text-muted">
           运行时解压到数据目录下的 <code>runtime/</code>；训练、推理、预处理都只使用它，不会调用系统 Python。
         </p>
