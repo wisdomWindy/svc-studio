@@ -232,6 +232,29 @@ def separate_song(src: Path, dest_dir: Path, device: str = "", model: str = "htd
     if vocals.is_file() and accomp.is_file():
         return {"ok": True, "vocals": vocals, "accompaniment": accomp, "cached": True}
 
+    # 引擎（RoFormer/MDX 会走上游 audio_decode 的 librosa.load）读不了
+    # m4a/aac/wma/mp4 这类容器：先统一解码成 wav，再喂给引擎。
+    if src.suffix.lower() not in {".wav", ".wave"}:
+        import atexit
+        import shutil
+        import tempfile
+
+        # 解码到临时目录，但**保留原文件名**：引擎用 src.stem 命名输出，
+        # 换成 xxx.decoded.wav 会让产物变成 xxx.decoded.vocals.wav，下游对不上。
+        decoded_dir = Path(tempfile.mkdtemp(prefix="svc-dec-"))
+        atexit.register(shutil.rmtree, decoded_dir, True)
+        decoded = decoded_dir / (src.stem + ".wav")
+        if not decoded.is_file():
+            samples, sr = audio.decode_any(src)
+            pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).astype(np.int16)
+            audio.write_wav(decoded, pcm, sr, 1)
+            _log(
+                "[separate] 输入是 %s，已解码为 wav（%.1fs / %sHz）再分离"
+                % (src.suffix, len(samples) / max(sr, 1), sr)
+            )
+        src = decoded
+
+
     # 引擎顺序：RoFormer（有资源时）→ MDX23C → Demucs，可用 SVCSTUDIO_SEPARATOR 指定
     import os as _os
 
@@ -258,6 +281,10 @@ def separate_song(src: Path, dest_dir: Path, device: str = "", model: str = "htd
         except Exception as exc:  # noqa: BLE001
             _log(f"[separate] MDX23C 失败，回退 Demucs：{exc}")
     from demucs.api import Separator
+    # Demucs 自己用 PATH 找 ffmpeg，找不到就报 "FFmpeg is not installed"
+    _ff = audio.find_ffmpeg()
+    if _ff:
+        _os.environ["PATH"] = str(Path(_ff).parent) + _os.pathsep + _os.environ.get("PATH", "")
     from demucs.audio import save_audio
 
     # shifts>1 与更大的 overlap 能显著减少分离伪影（代价是更慢），可用环境变量调整
