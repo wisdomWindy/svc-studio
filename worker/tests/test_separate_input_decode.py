@@ -81,3 +81,57 @@ def test_wav_input_is_not_decoded(monkeypatch) -> None:
         assert called == [], "wav 不需要再解码"
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+def test_non_wav_input_is_decoded_to_stereo(monkeypatch) -> None:
+    """分离前必须解码成 **2 声道** wav：单声道输入会让伴奏也变单声道，BGM 声场丢失。"""
+    import shutil
+    import subprocess
+    import tempfile
+
+    from svc_bridge import audio
+
+    ff = audio.find_ffmpeg()
+    if not ff:
+        import pytest
+
+        pytest.skip("没有 ffmpeg，跳过非 wav 解码测试")
+
+    root = Path(tempfile.mkdtemp(prefix="sep-stereo-"))
+    try:
+        sr = 44100
+        t = np.linspace(0, 0.5, sr // 2, endpoint=False)
+        stereo = np.stack([0.2 * np.sin(2 * np.pi * 110 * t), 0.2 * np.sin(2 * np.pi * 220 * t)], axis=1)
+        wav = root / "song.wav"
+        pcm = (stereo * 32767.0).astype(np.int16).reshape(-1)
+        audio.write_wav(wav, pcm, sr, 2)
+        m4a = root / "song.m4a"
+        proc = subprocess.run(
+            [ff, "-v", "error", "-y", "-i", str(wav), "-c:a", "aac", "-b:a", "192k", str(m4a)],
+            capture_output=True,
+        )
+        if proc.returncode != 0:
+            import pytest
+
+            pytest.skip("ffmpeg 无法编码 aac")
+
+        captured: dict[str, Path] = {}
+
+        def fake_roformer(path, dest_dir, device=""):
+            captured["path"] = Path(path)
+            vocals = dest_dir / (Path(path).stem + ".vocals.wav")
+            accomp = dest_dir / (Path(path).stem + ".accompaniment.wav")
+            vocals.write_bytes(b"v")
+            accomp.write_bytes(b"a")
+            return {"ok": True, "vocals": vocals, "accompaniment": accomp, "engine": "fake"}
+
+        monkeypatch.setattr(vocal_mix, "separate_song_roformer", fake_roformer)
+        vocal_mix.separate_song(m4a, root / "stems")
+
+        decoded = captured["path"]
+        assert decoded.suffix == ".wav"
+        info = audio.read_wav(decoded)
+        assert info.channels == 2, "解码后必须是立体声，否则伴奏声场会丢"
+        assert info.sample_rate == 44100
+    finally:
+        shutil.rmtree(root, ignore_errors=True)

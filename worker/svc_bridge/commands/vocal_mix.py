@@ -237,6 +237,7 @@ def separate_song(src: Path, dest_dir: Path, device: str = "", model: str = "htd
     if src.suffix.lower() not in {".wav", ".wave"}:
         import atexit
         import shutil
+        import subprocess
         import tempfile
 
         # 解码到临时目录，但**保留原文件名**：引擎用 src.stem 命名输出，
@@ -245,12 +246,27 @@ def separate_song(src: Path, dest_dir: Path, device: str = "", model: str = "htd
         atexit.register(shutil.rmtree, decoded_dir, True)
         decoded = decoded_dir / (src.stem + ".wav")
         if not decoded.is_file():
-            samples, sr = audio.decode_any(src)
-            pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).astype(np.int16)
-            audio.write_wav(decoded, pcm, sr, 1)
+            # **必须解成立体声**：分离器在单声道输入下会把伴奏也压成单声道，
+            # BGM 的声场宽度在分离前就丢了，听感即「背景音乐变少」。
+            ff = audio.find_ffmpeg()
+            ok = False
+            if ff:
+                proc = subprocess.run(
+                    [ff, "-v", "error", "-y", "-i", str(src), "-vn",
+                     "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", str(decoded)],
+                    capture_output=True,
+                )
+                ok = proc.returncode == 0 and decoded.is_file()
+            if not ok:
+                # 没有 ffmpeg：用 soundfile 读双声道后自己写
+                samples, sr = _read_multi(src)
+                if samples.ndim == 1:
+                    samples = np.stack([samples, samples], axis=1)
+                pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).astype(np.int16)
+                audio.write_wav(decoded, pcm.reshape(-1), int(sr), samples.shape[1])
             _log(
-                "[separate] 输入是 %s，已解码为 wav（%.1fs / %sHz）再分离"
-                % (src.suffix, len(samples) / max(sr, 1), sr)
+                "[separate] 输入是 %s，已解码为 2 声道 wav（%.1fs）再分离"
+                % (src.suffix, audio.read_wav(decoded).seconds)
             )
         src = decoded
 
