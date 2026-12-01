@@ -403,20 +403,21 @@ def separate_song_mdx(src: Path, dest_dir: Path, device: str = "") -> Optional[D
     return {"ok": True, "vocals": vocals, "accompaniment": accomp, "cached": False, "engine": "mdx23c"}
 
 def _read(path: Path) -> tuple[np.ndarray, int]:
-    """读 44.1k 单声道样本；wav 用自研解析，其它格式（flac 等）走 soundfile。"""
+    """读音频成 (float32 单声道, 采样率)。
+
+    wav 用自研解析；flac/ogg 走 soundfile；**m4a/aac/wma/mp4 这类容器
+    libsndfile 不认识（Format not recognised），必须回落到 ffmpeg** ——
+    否则推理前的分离会直接失败，用户看到「Format not recognised」。
+    """
     try:
         wav = audio.read_wav(path)
         data = np.asarray(wav.samples, dtype=np.int16).astype(np.float32) / 32768.0
         sr = wav.sample_rate
+        if data.ndim > 1:
+            data = data.mean(axis=0)
+        return data, sr
     except Exception:
-        import soundfile as sf
-
-        raw, sr = sf.read(str(path), dtype="float32", always_2d=False)
-        data = raw.mean(axis=1) if getattr(raw, "ndim", 1) > 1 else raw
-        return np.asarray(data, dtype=np.float32), int(sr)
-    if data.ndim > 1:
-        data = data.mean(axis=0)
-    return data, sr
+        return audio.decode_any(path)
 
 
 def mix_tracks(vocal: Path, accompaniment: Path, out_path: Path, vocal_gain: float = 1.0) -> Dict[str, Any]:

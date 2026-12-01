@@ -137,7 +137,7 @@ export function InferencePage() {
       const picked = await open({
         multiple: true,
         title: "选择要转换的音频",
-        filters: [{ name: "音频", extensions: ["wav", "flac", "mp3", "m4a"] }],
+        filters: [{ name: "音频", extensions: ["wav", "flac", "mp3", "m4a", "aac", "ogg", "opus", "wma", "aiff"] }],
       });
       if (!picked) return;
       setInputs(Array.isArray(picked) ? picked : [picked]);
@@ -238,7 +238,7 @@ export function InferencePage() {
 
           <div className="rounded-lg border border-dashed border-line bg-surface/50 p-6 text-center">
             <p className="text-[13px]">{inputs.length > 0 ? `已选 ${inputs.length} 个文件` : "选择要转换的音频"}</p>
-            <p className="mt-1 text-[11px] text-muted">支持 wav / flac / mp3 / m4a；进批次前会统一成 44.1k 单声道。</p>
+            <p className="mt-1 text-[11px] text-muted">支持 wav / flac / mp3 / m4a / aac / ogg / wma；进批次前会统一成 44.1k 单声道（m4a 走 ffmpeg 解码）。</p>
             <Button className="mt-3" onClick={() => void pickInputs()}>
               选择音频
             </Button>

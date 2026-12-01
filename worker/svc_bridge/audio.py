@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import array
 import math
+import os
+import shutil
 import wave
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Tuple
+from typing import Any, List, Optional, Tuple
 
 SILENCE_DBFS = -40.0
 SILENCE_LINEAR = 10 ** (SILENCE_DBFS / 20.0)
@@ -74,6 +76,91 @@ class Wav:
         for i in range(0, len(self.samples) - n + 1, n):
             out.append(int(sum(self.samples[i : i + n]) / n))
         return out
+
+
+# 支持的输入格式：wav/flac/ogg 走 soundfile，其余（m4a/aac/wma/mp4…）一律走 ffmpeg。
+SUPPORTED_AUDIO_EXTS = (
+    ".wav", ".wave", ".flac", ".ogg", ".oga", ".opus",
+    ".mp3", ".m4a", ".m4b", ".aac", ".wma", ".aiff", ".aif", ".mp4", ".3gp",
+)
+
+
+def find_ffmpeg() -> Optional[str]:
+    """找 ffmpeg：环境变量 → PATH → 安装目录 resources/bin。"""
+    env = os.environ.get("SVCSTUDIO_FFMPEG", "").strip()
+    if env and Path(env).is_file():
+        return env
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    here = Path(__file__).resolve()
+    for up in list(here.parents)[:7]:
+        for rel in ("resources/bin/ffmpeg.exe", "resources/bin/ffmpeg"):
+            candidate = up / rel
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+def decode_any(path: Path) -> "tuple[Any, int]":
+    """Decode any common audio container -> (float32 mono numpy array, sample_rate).
+
+    wav        -> read_wav (stdlib, no soundfile needed)
+    flac/ogg/mp3 -> soundfile if installed
+    m4a/aac/wma/mp4 -> ffmpeg (libsndfile cannot open these containers:
+                       it raises "Format not recognised")
+    """
+    import numpy as np
+
+    target = Path(path)
+    suffix = target.suffix.lower()
+
+    if suffix in (".wav", ".wave"):
+        try:
+            wav = read_wav(target)
+            arr = np.frombuffer(wav.samples.tobytes(), dtype="<i2").astype(np.float32) / 32768.0
+            if wav.channels > 1 and arr.size % wav.channels == 0:
+                arr = arr.reshape(-1, wav.channels).mean(axis=1)
+            return arr, wav.sample_rate
+        except Exception:  # noqa: BLE001 - fall through to ffmpeg
+            pass
+
+    if suffix in SUPPORTED_AUDIO_EXTS:
+        try:
+            import soundfile as sf
+
+            data, sr = sf.read(str(target), dtype="float32", always_2d=False)
+            arr = data.mean(axis=1) if getattr(data, "ndim", 1) > 1 else data
+            return np.asarray(arr, dtype=np.float32), int(sr)
+        except Exception:  # noqa: BLE001 - fall through to ffmpeg
+            pass
+
+    ff = find_ffmpeg()
+    if not ff:
+        raise RuntimeError(
+            "无法解码 %s：格式不受支持且找不到 ffmpeg（安装包应内置 ffmpeg；支持 %s）"
+            % (target.name, " / ".join(SUPPORTED_AUDIO_EXTS))
+        )
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "decoded.wav"
+        proc = subprocess.run(
+            [ff, "-v", "error", "-y", "-i", str(target), "-ac", "1", "-c:a", "pcm_s16le", str(out)],
+            capture_output=True,
+        )
+        if proc.returncode != 0 or not out.is_file():
+            detail = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+            raise RuntimeError(
+                "解码失败：%s（%s）"
+                % (target.name, detail[-1] if detail else "ffmpeg produced no output")
+            )
+        wav = read_wav(out)
+        arr = np.frombuffer(wav.samples.tobytes(), dtype="<i2").astype(np.float32) / 32768.0
+        if wav.channels > 1 and arr.size % wav.channels == 0:
+            arr = arr.reshape(-1, wav.channels).mean(axis=1)
+        return arr, wav.sample_rate
 
 
 def _read_wav_flexible(path: Path) -> Wav:

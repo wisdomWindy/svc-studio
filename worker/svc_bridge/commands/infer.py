@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from . import vocal_mix
+from .. import audio
 from ..audio import clipping_ratio, peak_dbfs, protect_peak, read_wav, resample_linear, to_mono_if_needed, write_wav, trim_silence
 
 Runner = Callable[[Dict[str, Any], Path], None]
@@ -89,7 +90,12 @@ def _f0_median(path: Path, fmin: float = 60.0, fmax: float = 1100.0) -> Optional
         import librosa  # type: ignore
         import numpy as np
 
-        data, sr = librosa.load(str(path), sr=22050, mono=True)
+        # 不能直接用 librosa.load：m4a/aac 这类容器它读不了（libsndfile 报
+        # Format not recognised），统一走 audio.decode_any（必要时回落 ffmpeg）
+        data, native_sr = audio.decode_any(path)
+        sr = 22050
+        if native_sr != sr and len(data):
+            data = librosa.resample(data, orig_sr=native_sr, target_sr=sr)
         if len(data) < sr // 2:
             return None
         f0, voiced, _ = librosa.pyin(
@@ -264,7 +270,11 @@ def _clip_ratio(path: Path) -> float:
 
 
 def _seconds_of(path: Path) -> float:
-    """读音频时长：wav 用自研解析，其它格式（flac 等）用 soundfile。"""
+    """读音频时长：wav 用自研解析，其它格式先 soundfile，再看 ffmpeg。
+
+    m4a/aac 这类容器 soundfile 不认（Format not recognised），
+    拿不到时长会让进度条按 3 分钟瞎估，所以补一条 ffmpeg 解析 `Duration:` 的路径。
+    """
     if path.suffix.lower() in {".wav", ".wave"}:
         try:
             return read_wav(path).seconds
@@ -276,7 +286,23 @@ def _seconds_of(path: Path) -> float:
         info = soundfile.info(str(path))
         return float(info.frames) / float(info.samplerate or 1)
     except Exception:  # noqa: BLE001
+        pass
+
+    ff = audio.find_ffmpeg()
+    if not ff:
         return 0.0
+    import re
+    import subprocess
+
+    try:
+        proc = subprocess.run([ff, "-i", str(path)], capture_output=True, text=True, errors="ignore")
+    except Exception:  # noqa: BLE001
+        return 0.0
+    match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", proc.stderr or "")
+    if not match:
+        return 0.0
+    hours, minutes, seconds = match.groups()
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
 
 
 
