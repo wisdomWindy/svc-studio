@@ -182,3 +182,48 @@ def test_clean_tree_reports_model_download_failure(monkeypatch, dataset_dir: Pat
     assert len(report["failed"]) == 2
     assert "清洗模型不可用" in report["failed"][0]["error"]
     assert "网络不可用" in report["models"]["error"]
+
+
+# ---------- 声道处理（曾导致 98 个文件全部 ZeroDivisionError）----------
+
+
+def test_downmix_interleaved_stereo() -> None:
+    """交织立体声必须下混：否则 2N 个样本被当单声道，时长翻倍。"""
+    import numpy as np
+
+    # 4 帧 × 2 声道：LRLR，左右恒为 0.5/0.25
+    stereo = np.array([0.5, 0.25, 0.5, 0.25, 0.5, 0.25, 0.5, 0.25], dtype=np.float32)
+    mono = uvr_clean.downmix(stereo, 2)
+    assert mono.shape == (4,)
+    assert np.allclose(mono, 0.375)
+
+
+def test_downmix_keeps_mono_untouched() -> None:
+    import numpy as np
+
+    mono = np.array([0.1, 0.2, 0.3], dtype=np.float32)
+    assert uvr_clean.downmix(mono, 1) is mono
+
+
+def test_to_mono_output_handles_time_first_layout() -> None:
+    """cmb_spectrogram_to_wave 返回 (时间, 声道)：按 axis=1 取均值。"""
+    import numpy as np
+
+    wave = np.ones((1000, 2), dtype=np.float32)
+    out = uvr_clean.to_mono_output(wave)
+    assert out.shape == (1000,), "不能把时间轴压成 2 个采样点"
+
+
+def test_to_mono_output_handles_channel_first_layout() -> None:
+    import numpy as np
+
+    wave = np.ones((2, 1000), dtype=np.float32)
+    out = uvr_clean.to_mono_output(wave)
+    assert out.shape == (1000,)
+
+
+def test_to_mono_output_passes_1d_through() -> None:
+    import numpy as np
+
+    wave = np.arange(10, dtype=np.float32)
+    assert uvr_clean.to_mono_output(wave).shape == (10,)

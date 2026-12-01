@@ -223,6 +223,12 @@ def _dispatch(argv: Optional[List[str]] = None) -> int:
             *(["--no-normalize"] if getattr(args, "no_normalize", False) else []),
             *(["--keep-rejected"] if getattr(args, "keep_rejected", False) else []),
             *(["--events"] if getattr(args, "events", False) else []),
+            # 清洗相关：不转发会静默用默认值（曾导致 --steps dereverb 被忽略，
+            # 实际仍跑 dereverb+deharmony）
+            "--steps",
+            str(args.steps),
+            "--device",
+            str(args.device),
         ]
         if args.backup_dir:
             dataset_argv.extend(["--backup-dir", str(args.backup_dir)])

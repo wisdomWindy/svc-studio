@@ -1085,10 +1085,30 @@ async fn run_prepare(
             .map(|v| v.len())
             .unwrap_or(0);
         if clean_failed > 0 {
+            // 只报「N 个失败」用户没法自查：把第一个失败的文件与原因带出来
+            let first = clean_report
+                .get("failed")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first());
+            let detail = match first {
+                Some(item) => format!(
+                    "；首个失败：{} — {}",
+                    item.get("relPath")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("(未知文件)"),
+                    item.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("(无错误信息)")
+                ),
+                None => String::new(),
+            };
             return Err(Box::new(AppError::new(
                 "SVC-3001",
                 "人声清洗失败",
-                format!("{clean_failed} 个文件清洗失败，可先在设置里关掉清洗重试"),
+                format!(
+                    "{clean_failed} 个文件清洗失败{detail}。关掉清洗可以跳过这一步，\
+                     或把上面的原因发给我们定位"
+                ),
             )));
         }
     }

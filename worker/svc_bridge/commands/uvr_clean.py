@@ -34,6 +34,34 @@ STEP_LABELS: Dict[str, str] = {
 }
 
 
+def downmix(samples: "np.ndarray", channels: int) -> "np.ndarray":
+    """把可能交织的立体声样本下混成单声道。
+
+    `decode_mono` 在部分容器上仍返回立体声（样本按 LRLR 交织存放）。
+    若不下混，2N 个样本会被当成单声道：时长翻倍、内容错乱，分离结果全废。
+    """
+    import numpy as np
+
+    if channels <= 1 or samples.size == 0 or samples.size % channels != 0:
+        return samples
+    return samples.reshape(-1, channels).mean(axis=1).astype(np.float32)
+
+
+def to_mono_output(arr: "np.ndarray") -> "np.ndarray":
+    """把 ISTFT 结果压成单声道。
+
+    `spec_utils.cmb_spectrogram_to_wave` 返回 **(时间, 声道)**；
+    早期实现按 axis=0 取均值，把时间轴压成 2 个采样点，写出 2 帧文件，
+    下一步模型立刻 ZeroDivisionError。这里按「短轴是声道」判断。
+    """
+    import numpy as np
+
+    out = np.asarray(arr)
+    if out.ndim == 2:
+        out = out.mean(axis=1) if out.shape[1] <= 8 else out.mean(axis=0)
+    return out
+
+
 def upstream_dir() -> Path:
     env = os.environ.get("SVCSTUDIO_UPSTREAM_DIR", "").strip()
     if env and Path(env).is_dir():
@@ -243,6 +271,10 @@ def separate_vr(
     if wav is None:
         raise RuntimeError(f"无法解码：{src}")
     samples = np.frombuffer(wav.samples.tobytes(), dtype="<i2").astype(np.float32) / 32768.0
+    # decode_mono 可能仍返回立体声（交织存放）：必须显式下混
+    samples = downmix(samples, wav.channels)
+    if samples.size == 0:
+        raise RuntimeError(f"解码结果为空：{src}")
     if wav.sample_rate != target_sr:
         samples = librosa.resample(samples, orig_sr=wav.sample_rate, target_sr=target_sr)
     X_wave = np.asfortranarray([samples, samples])
@@ -311,9 +343,9 @@ def separate_vr(
 
     # 只保留人声，并且落成单声道：下游 convert 本来就要求 44.1k 单声道，
     # 立体声会白白多占一倍磁盘（实测 6 秒切片 492KB → 1965KB）。
-    arr = np.asarray(wav_vocal)
-    if arr.ndim == 2:
-        arr = arr.mean(axis=0)
+    arr = to_mono_output(wav_vocal)
+    if arr.size == 0:
+        raise RuntimeError(f"分离结果为空：{src}（{model_name}）")
     sf.write(str(vocals), arr, mp.param["sr"], subtype="PCM_16")
 
     del model
