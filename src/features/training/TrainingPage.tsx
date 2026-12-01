@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/Button";
 import { backend, type CheckpointInfo, type Recommend } from "@/lib/backend";
 import { useActiveProject } from "@/lib/store";
 import { formatBytes, formatDuration, statusLabel } from "@/lib/format";
-import { LOSS_STROKE, parseLossSeries, parseTrainingTelemetry, sparklinePath } from "@/lib/curve";
+import { LOSS_STROKE, parseTrainingTelemetry, sparklinePath } from "@/lib/curve";
+import { LOSS_COMPONENTS, lossComponent, parseLossComponent } from "@/lib/lossComponents";
 import type { JobEvent } from "@/types";
 import { toErrorText } from "@/lib/errors";
 
@@ -33,6 +34,8 @@ export function TrainingPage() {
   // 用「步数」判断是否已登记：模型登记后文件会被复制到 data/models，
   // 路径与 logs/44k 下的 checkpoint 不再一致，按路径比对会永远显示「登记为模型」。
   const [registeredSteps, setRegisteredSteps] = useState<Set<number>>(new Set());
+  // 默认画 Mel（最贴近听感）；判别器损失是对抗项，震荡不代表好坏
+  const [lossMetric, setLossMetric] = useState("mel");
   // 预训练底座（底模）状态：有底座时训练从第 1 步微调，说话素材也能唱
   const [baseInfo, setBaseInfo] = useState<{
     available: boolean;
@@ -549,21 +552,39 @@ export function TrainingPage() {
       </div>
 
       {(() => {
-        const points = parseLossSeries(events);
+        const points = parseLossComponent(events, lossMetric);
         const path = sparklinePath(points, 520, 96);
         if (!path) return null;
         const last = points[points.length - 1];
+        const component = lossComponent(lossMetric);
         return (
           <div className="mt-3 rounded-lg border border-line bg-surface p-3">
-            <div className="flex items-center justify-between text-[12px]">
-              <span className="font-medium">loss 曲线</span>
+            <div className="flex items-center justify-between gap-2 text-[12px]">
+              <span className="font-medium">训练损失</span>
               <span className="tabular text-muted">
-                第 {last?.step} 步 · loss {last?.value.toFixed(4)}
+                第 {last?.step} 步 · {component.label} {last?.value.toFixed(3)}
               </span>
             </div>
-            <svg viewBox="0 0 520 96" className="mt-1 h-24 w-full" role="img" aria-label="训练 loss 曲线">
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              {LOSS_COMPONENTS.map((c) => (
+                <button
+                  key={c.key}
+                  type="button"
+                  onClick={() => setLossMetric(c.key)}
+                  className={`rounded-full border px-2 py-0.5 text-[11px] ${
+                    c.key === lossMetric
+                      ? "border-accent/60 bg-accent/10 text-accent"
+                      : "border-line text-muted hover:text-ink"
+                  }`}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+            <svg viewBox="0 0 520 96" className="mt-1 h-24 w-full" role="img" aria-label={`${component.label}曲线`}>
               <path d={path} fill="none" stroke={LOSS_STROKE} strokeWidth="1.5" />
             </svg>
+            <p className="mt-1 text-[11px] leading-relaxed text-faint">{component.hint}</p>
           </div>
         );
       })()}
