@@ -7,6 +7,7 @@ import { formatClock, percent, statusLabel, statusTone } from "@/lib/format";
 import { useActiveProject } from "@/lib/store";
 import type { Job, JobEvent } from "@/types";
 import { toErrorText } from "@/lib/errors";
+import { previewText, splitJobEvents } from "@/lib/jobEvents";
 
 const TONE: Record<string, string> = {
   ok: "text-ok",
@@ -33,6 +34,7 @@ export function TasksPage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [checked, setChecked] = useState<string[]>([]);
   const [events, setEvents] = useState<JobEvent[]>([]);
+  const [showDebug, setShowDebug] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
   /** 轮询与删除/重试都会发 list_jobs；只认最新一次请求，避免旧快照把已删的行刷回界面。 */
@@ -96,6 +98,7 @@ export function TasksPage() {
     };
   }, [selected]);
 
+  const { visible: visibleEvents, hiddenDebug } = splitJobEvents(events, showDebug);
   const deletable = jobs.filter((j) => !isActive(j));
 
   async function removeJobs(ids: string[]) {
@@ -296,18 +299,29 @@ export function TasksPage() {
         </div>
 
         <div className="rounded-lg border border-line bg-surface">
-          <div className="border-b border-line px-3 py-2 text-[12px] text-muted">
-            {selected ? `事件 · ${selected}` : "选择左侧任务查看日志"}
+          <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2 text-[12px] text-muted">
+            <span>{selected ? `事件 · ${selected}` : "选择左侧任务查看日志"}</span>
+            {selected && (
+              <button
+                type="button"
+                onClick={() => setShowDebug((v) => !v)}
+                className="rounded-full border border-line px-2 py-0.5 text-[11px] hover:text-ink"
+              >
+                {showDebug ? "隐藏调试日志" : `显示调试日志${hiddenDebug > 0 ? `（${hiddenDebug}）` : ""}`}
+              </button>
+            )}
           </div>
           <div className="max-h-[420px] overflow-y-auto px-3 py-2 font-mono text-[11px] leading-relaxed">
-            {events.length === 0 && <p className="text-muted">暂无事件</p>}
-            {[...events].sort((a, b) => b.seq - a.seq).map((event) => (
+            {visibleEvents.length === 0 && <p className="text-muted">暂无事件</p>}
+            {[...visibleEvents].sort((a, b) => b.seq - a.seq).map((event) => (
               <div key={event.seq} className="flex gap-2">
                 <span className="shrink-0 text-muted/70 tabular">{formatClock(event.ts)}</span>
                 <span className={`shrink-0 ${LEVEL_TONE[event.level] ?? "text-ink"}`}>
                   {event.code ?? event.level}
                 </span>
-                <span className="min-w-0 break-words">{event.message}</span>
+                <span className="min-w-0 flex-1 truncate" title={event.message}>
+                  {previewText(event.message)}
+                </span>
               </div>
             ))}
           </div>

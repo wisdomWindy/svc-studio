@@ -222,12 +222,20 @@ pub fn spawn(spec: SpawnSpec) -> AppResult<RunningJob> {
 
     let err_reader = tokio::spawn(async move {
         let mut lines = BufReader::new(stderr).lines();
+        let mut last: Option<String> = None;
         while let Ok(Some(line)) = lines.next_line().await {
-            let truncated: String = line.chars().take(MAX_LOG_CHARS).collect();
-            let event = WorkerEvent::Log {
-                level: "debug".to_string(),
-                message: truncated,
+            let Some(event) = classify_stderr(&line) else {
+                continue;
             };
+            // 连续重复行只留一条：上游某些告警会刷屏
+            let text = match &event {
+                WorkerEvent::Log { message, .. } => message.clone(),
+                _ => String::new(),
+            };
+            if last.as_deref() == Some(text.as_str()) {
+                continue;
+            }
+            last = Some(text);
             if tx.send(event).await.is_err() {
                 break;
             }
@@ -242,6 +250,59 @@ pub fn spawn(spec: SpawnSpec) -> AppResult<RunningJob> {
         rx,
         readers: vec![out_reader, err_reader],
         job,
+    })
+}
+
+/// stderr debug 行里最多保留多少字符（事件面板只展示一行，超长没意义）。
+const STDERR_PREVIEW_CHARS: usize = 180;
+
+/// 把 worker 的 stderr 行变成事件；返回 None 表示这行是纯噪声、直接丢弃。
+///
+/// 背景：上游 torch/librosa 的告警是多行输出（告警头 + 续行 + 源码片段），
+/// 原样透传会把事件面板刷满 site-packages 路径和代码，用户看不到真正的进度。
+/// 规则：
+/// - 空白行、缩进续行、库内部路径与 Python 告警 → 丢弃
+/// - `[separate]` / `[音频]` 这类我们自己的标记 → info（默认展示）
+/// - 其余 → debug（截到 180 字，默认折叠）
+pub fn classify_stderr(line: &str) -> Option<WorkerEvent> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // 多行告警的续行、源码片段：一般以空白开头或本身就是代码
+    if line.starts_with(' ') || line.starts_with('\t') {
+        return None;
+    }
+    const NOISE: [&str; 10] = [
+        "site-packages",
+        "\\runtime\\Lib\\",
+        "warnings.warn",
+        "FutureWarning",
+        "UserWarning",
+        "torch.cuda.amp.autocast",
+        "@autocast(",
+        "return _VF.",
+        "with torch.",
+        "Traceback (most recent call last)",
+    ];
+    if NOISE.iter().any(|pat| trimmed.contains(pat)) {
+        return None;
+    }
+    if trimmed.chars().all(|c| "-=_*#".contains(c)) {
+        return None;
+    }
+    let level = if trimmed.starts_with('[') {
+        "info"
+    } else {
+        "debug"
+    };
+    let mut message: String = trimmed.chars().take(STDERR_PREVIEW_CHARS).collect();
+    if trimmed.chars().count() > STDERR_PREVIEW_CHARS {
+        message.push('…');
+    }
+    Some(WorkerEvent::Log {
+        level: level.to_string(),
+        message,
     })
 }
 
@@ -276,6 +337,45 @@ mod tests {
             .await
             .expect("event in time")
             .expect("event present")
+    }
+
+    #[test]
+    fn stderr_noise_is_dropped() {
+        // torch/librosa 多行告警：告警头、续行、代码片段都不该进事件面板
+        assert!(classify_stderr("").is_none());
+        assert!(classify_stderr("   rectangular window will be applied").is_none());
+        assert!(classify_stderr(
+            "D:\\runtime\\Lib\\site-packages\\torch\\functional.py:730: UserWarning: x"
+        )
+        .is_none());
+        assert!(classify_stderr("@autocast(enabled = False)").is_none());
+        assert!(classify_stderr("=====").is_none());
+    }
+
+    #[test]
+    fn our_own_markers_stay_info() {
+        let ev = classify_stderr("[separate] 输入是 .m4a，已解码为 wav（20.0s / 48000Hz）再分离")
+            .expect("不能丢");
+        match ev {
+            WorkerEvent::Log { level, message } => {
+                assert_eq!(level, "info");
+                assert!(message.contains("已解码为 wav"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn long_debug_lines_are_shortened() {
+        let long = "x".repeat(500);
+        match classify_stderr(&long).expect("不能丢") {
+            WorkerEvent::Log { level, message } => {
+                assert_eq!(level, "debug");
+                assert!(message.chars().count() <= 181, "最多 180 字 + 省略号");
+                assert!(message.ends_with('…'));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[tokio::test]
