@@ -395,16 +395,53 @@ pub fn train_reset(state: State<'_, AppPaths>, project_id: String) -> AppResult<
         return Ok("没有需要清理的训练产物".to_string());
     }
 
-    let mut removed = Vec::new();
+    let mut archived = Vec::new();
+    let stamp = archive_stamp();
     for name in ["44k", "diffusion"] {
-        let dir = logs.join(name);
-        if dir.is_dir() && std::fs::remove_dir_all(&dir).is_ok() {
-            removed.push(name.to_string());
+        if archive_dir(&logs.join(name), &logs.join("archive"), name, &stamp)? {
+            archived.push(name.to_string());
         }
     }
-    // 聚类模型 / 特征索引在 44k 目录内，随上面一起删除
-    tracing::info!(removed = ?removed, "training artifacts reset");
-    Ok(removed.join(", "))
+    // 聚类模型 / 特征索引在 44k 目录内，随上面一起归档
+    tracing::info!(archived = ?archived, %stamp, "training artifacts archived");
+    if archived.is_empty() {
+        return Ok("没有需要归档的训练产物".to_string());
+    }
+    Ok(format!(
+        "已归档到 logs/archive/{stamp}：{}（可手动回滚）",
+        archived.join(", ")
+    ))
+}
+
+/// 归档时间戳（目录安全）：优先本地时间 `YYYYMMDD-HHMMSS`，失败回落到 epoch 秒。
+fn archive_stamp() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(d) => format!("{}", d.as_secs()),
+        Err(_) => "0".to_string(),
+    }
+}
+
+/// 把 `src` 目录整体移动到 `archive_root/<stamp>/<name>`。
+///
+/// 「重新训练」以前是 remove_dir_all —— 误点即永久丢 checkpoint。
+/// 归档保留可回滚，同时让 `logs/44k` 变空，下一次训练会重新从底座种入。
+fn archive_dir(src: &Path, archive_root: &Path, name: &str, stamp: &str) -> AppResult<bool> {
+    if !src.is_dir() {
+        return Ok(false);
+    }
+    let dest = archive_root.join(stamp).join(name);
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::rename(src, &dest).map_err(|e| {
+        Box::new(AppError::new(
+            "SVC-5001",
+            "归档训练产物失败",
+            format!("{} → {}: {e}", src.display(), dest.display()),
+        ))
+    })?;
+    Ok(true)
 }
 
 /// 底座（预训练底模）目录：`<data>/pretrain/sovits44k/<编码器>`，含 `G_0.pth`/`D_0.pth`。
@@ -412,6 +449,18 @@ pub fn train_reset(state: State<'_, AppPaths>, project_id: String) -> AppResult<
 /// so-vits-svc 的"底模"不是 pretrain 里的推理权重，而是**训练起点**：把它放进
 /// `logs/<model>` 后，上游会当作最新 checkpoint 续训（global_step=1）。
 /// 有了底座，少量/说话素材也能训出能唱的音色（歌唱能力来自底座）。
+/// 训练用的配置文件（相对项目根）：主模型用 config.json，扩散用 diffusion.yaml。
+///
+/// 上游 `train_diff.py` 只认 diffusion.yaml（需要 `data.encoder_out_channels`、
+/// `env.expdir` 等键），传 config.json 会在解析阶段直接 KeyError。
+pub fn train_config_rel(kind: &str) -> &'static str {
+    if kind == "diffusion" {
+        "configs/diffusion.yaml"
+    } else {
+        "configs/config.json"
+    }
+}
+
 /// 读取项目配置，推断该用哪套底座：
 /// - TINY（config_tiny，filter_channels 512）→ `tiny/vec768l12_vol_emb`
 /// - 响度嵌入 vol_embedding=true → `vec768l12/vol_emb`
@@ -728,6 +777,11 @@ pub(crate) fn train_start_impl(
                 .arg(upstream.to_string_lossy().to_string())
                 .arg("--kind")
                 .arg(kind)
+                // 扩散训练吃的是 diffusion.yaml（data.encoder_out_channels / env.expdir 等键
+                // 只有它才有）。不显式传就会用 worker 默认的 configs/config.json，
+                // train_diff.py 启动即报 KeyError —— 实测「训练扩散模型」一直点不动。
+                .arg("--config")
+                .arg(train_config_rel(kind))
                 .cwd(root);
             if smoke {
                 spec = spec.arg("--smoke");
@@ -980,7 +1034,7 @@ fn pick_free_port(preferred: u16) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use super::{base_variant_for_project, seed_base_model};
+    use super::{archive_dir, base_variant_for_project, seed_base_model, train_config_rel};
     use std::path::PathBuf;
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -1013,6 +1067,33 @@ mod tests {
             }
         });
         std::fs::write(dir.join("configs/config.json"), cfg.to_string()).unwrap();
+    }
+
+    #[test]
+    fn diffusion_uses_diffusion_yaml() {
+        // train_diff.py 只认 diffusion.yaml；传 config.json 会 KeyError
+        assert_eq!(train_config_rel("diffusion"), "configs/diffusion.yaml");
+        assert_eq!(train_config_rel("main"), "configs/config.json");
+        assert_eq!(train_config_rel("smoke"), "configs/config.json");
+    }
+
+    #[test]
+    fn archive_moves_dir_instead_of_deleting() {
+        let logs = temp_dir("archive-logs");
+        let src = logs.join("44k");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("G_100.pth"), b"ckpt").unwrap();
+
+        let moved = archive_dir(&src, &logs.join("archive"), "44k", "stamp1").unwrap();
+        assert!(moved);
+        assert!(!src.exists(), "原目录应被移走，logs 变空以触发底座重新种入");
+        let dest = logs.join("archive/stamp1/44k/G_100.pth");
+        assert!(dest.is_file(), "归档后 checkpoint 必须还在");
+        assert_eq!(std::fs::read(dest).unwrap(), b"ckpt");
+
+        // 目录不存在时返回 false，不报错
+        assert!(!archive_dir(&src, &logs.join("archive"), "44k", "stamp2").unwrap());
+        let _ = std::fs::remove_dir_all(&logs);
     }
 
     #[test]

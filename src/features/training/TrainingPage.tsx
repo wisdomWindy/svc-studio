@@ -135,16 +135,20 @@ export function TrainingPage() {
     if (!project) return;
     if (
       !window.confirm(
-        "清空当前训练产物并重新训练？\n\n将删除 logs/44k 与 logs/diffusion：\n· 所有 checkpoint\n· 浅扩散模型\n· 聚类模型 kmeans_10000.pt\n· 特征索引 feature_and_index.pkl\n\n已登记到模型库的模型不受影响。",
+        "归档当前训练产物并重新训练？\n\nlogs/44k 与 logs/diffusion 会整体移动到 logs/archive/<时间戳>/：\n· 所有 checkpoint\n· 浅扩散模型\n· 聚类模型 kmeans_10000.pt\n· 特征索引 feature_and_index.pkl\n\n不会删除任何文件，需要时可以手动搬回来；已登记到模型库的模型不受影响。",
       )
     )
       return;
     setArchiveBusy(true);
     setError(null);
     try {
-      await backend.trainReset(project.id);
+      const note = await backend.trainReset(project.id);
       setCheckpoints([]);
-      setMessage(`已清空训练产物（checkpoint / 扩散模型 / 聚类 / 索引），可以重新训练了`);
+      setMessage(
+        typeof note === "string" && note
+          ? note
+          : "已归档训练产物（checkpoint / 扩散模型 / 聚类 / 索引），可以重新训练了",
+      );
     } catch (e) {
       setError(toErrorText(e));
     } finally {

@@ -72,6 +72,31 @@ pub fn jobs_summary(state: State<'_, AppPaths>) -> AppResult<JobsSummary> {
     Ok(JobsSummary { counts, running })
 }
 
+/// 取消要走哪个停进程通道。
+///
+/// 历史 bug：只查 `state.runner`（诊断类长任务），而训练/预处理/推理注册在
+/// `state.running`（RunningJobs）。结果从任务页点「取消」，进程根本没被停，
+/// 任务却被标成 interrupted，GPU 继续被占。
+#[derive(Debug, PartialEq, Eq)]
+pub enum CancelRoute {
+    /// 训练/预处理/推理：已发出 RunningJobs 取消信号
+    Running,
+    /// 诊断类任务：走 runner 的进程句柄
+    Runner,
+    /// 本进程没有句柄（上次运行遗留）：按对账语义标 interrupted
+    Orphan,
+}
+
+pub fn cancel_route(cancelled_running: bool, in_runner: bool) -> CancelRoute {
+    if cancelled_running {
+        CancelRoute::Running
+    } else if in_runner {
+        CancelRoute::Runner
+    } else {
+        CancelRoute::Orphan
+    }
+}
+
 /// 排队中的任务直接取消；运行中的任务先终止进程树，再落状态。
 #[tauri::command]
 pub async fn cancel_job(state: State<'_, AppPaths>, id: String) -> AppResult<Job> {
@@ -88,13 +113,24 @@ pub async fn cancel_job(state: State<'_, AppPaths>, id: String) -> AppResult<Job
                 .with(|c| jobs::set_status(c, &id, "cancelled", None, &now))?;
         }
         Some(JobStatus::Running) | Some(JobStatus::Stopping) => {
-            if state.runner.contains(&id) {
-                crate::commands::runner::stop_running(state.inner(), &id, true).await?;
-            } else {
-                // 进程句柄不在本进程（例如上次运行遗留），按对账语义处理。
-                state
-                    .db
-                    .with(|c| jobs::set_status(c, &id, "interrupted", None, &now))?;
+            // 先尝试发取消信号（训练/预处理/推理注册在这里，原子完成"判断+取消"）
+            let cancelled = state.running.cancel(&id);
+            match cancel_route(cancelled, state.runner.contains(&id)) {
+                CancelRoute::Running => {
+                    // 与训练页「停止训练」一致：先落 stopping，worker 收到取消后收进程树
+                    state
+                        .db
+                        .with(|c| jobs::set_status(c, &id, "stopping", None, &now))?;
+                }
+                CancelRoute::Runner => {
+                    crate::commands::runner::stop_running(state.inner(), &id, true).await?;
+                }
+                CancelRoute::Orphan => {
+                    // 进程句柄不在本进程（例如上次运行遗留），按对账语义处理。
+                    state
+                        .db
+                        .with(|c| jobs::set_status(c, &id, "interrupted", None, &now))?;
+                }
             }
         }
         _ => {
@@ -348,6 +384,28 @@ pub fn delete_jobs(state: State<'_, AppPaths>, ids: Vec<String>) -> AppResult<se
         "refused": refused,
         "outputFailed": output_failed,
     }))
+}
+
+#[cfg(test)]
+mod cancel_route_tests {
+    use super::{cancel_route, CancelRoute};
+
+    #[test]
+    fn prefers_running_jobs() {
+        // 训练/预处理/推理注册在 RunningJobs：必须走取消信号，否则进程不停
+        assert_eq!(cancel_route(true, false), CancelRoute::Running);
+        assert_eq!(cancel_route(true, true), CancelRoute::Running);
+    }
+
+    #[test]
+    fn falls_back_to_runner() {
+        assert_eq!(cancel_route(false, true), CancelRoute::Runner);
+    }
+
+    #[test]
+    fn orphan_when_no_handle() {
+        assert_eq!(cancel_route(false, false), CancelRoute::Orphan);
+    }
 }
 
 #[cfg(test)]
