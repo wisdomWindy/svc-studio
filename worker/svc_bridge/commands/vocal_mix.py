@@ -432,34 +432,87 @@ def separate_song_mdx(src: Path, dest_dir: Path, device: str = "") -> Optional[D
 def _read(path: Path) -> tuple[np.ndarray, int]:
     """读音频成 (float32 单声道, 采样率)。
 
-    wav 用自研解析；flac/ogg 走 soundfile；**m4a/aac/wma/mp4 这类容器
-    libsndfile 不认识（Format not recognised），必须回落到 ffmpeg** ——
-    否则推理前的分离会直接失败，用户看到「Format not recognised」。
+    wav 用自研解析，**必须按 channels 下混**：立体声 wav 的 samples 是 LRLR 交织的
+    一维数组，直接当单声道会把时长翻倍、内容错乱（实测混音输出 337s vs 源 168s，
+    背景音乐听起来"变少/变怪"就是这个原因）。
+    flac/ogg 走 soundfile；m4a/aac/wma/mp4 这类容器 libsndfile 不认识，
+    回落到 ffmpeg。
     """
     try:
         wav = audio.read_wav(path)
-        data = np.asarray(wav.samples, dtype=np.int16).astype(np.float32) / 32768.0
-        sr = wav.sample_rate
-        if data.ndim > 1:
-            data = data.mean(axis=0)
-        return data, sr
+        if wav.channels > 1:
+            data = np.asarray(wav.mono(), dtype=np.int16).astype(np.float32) / 32768.0
+        else:
+            data = np.asarray(wav.samples, dtype=np.int16).astype(np.float32) / 32768.0
+        return data, wav.sample_rate
+    except Exception:
+        return audio.decode_any(path)
+
+
+def _read_multi(path: Path) -> tuple[np.ndarray, int]:
+    """读音频并**保留声道**：返回一维（单声道）或 (帧数, 声道) 的 float32。
+
+    混音要保住伴奏的立体声：分离模型的伴奏 stem 是 2 声道，下混成单声道会丢
+    声场宽度，听感就是「背景音乐变少」。
+    """
+    try:
+        wav = audio.read_wav(path)
+        arr = np.frombuffer(wav.samples.tobytes(), dtype="<i2").astype(np.float32) / 32768.0
+        if wav.channels > 1 and arr.size % wav.channels == 0:
+            arr = arr.reshape(-1, wav.channels)
+            if arr.shape[1] > 2:
+                arr = arr[:, :2]
+        return arr, wav.sample_rate
+    except Exception:
+        pass
+    try:
+        import soundfile as sf
+
+        data, sr = sf.read(str(path), dtype="float32", always_2d=True)
+        if data.shape[1] > 2:
+            data = data[:, :2]
+        return (data[:, 0] if data.shape[1] == 1 else data), int(sr)
     except Exception:
         return audio.decode_any(path)
 
 
 def mix_tracks(vocal: Path, accompaniment: Path, out_path: Path, vocal_gain: float = 1.0) -> Dict[str, Any]:
-    """人声 + 原伴奏混音；以伴奏时长为准对齐，峰值超限时整体衰减。"""
+    """人声 + 原伴奏混音；伴奏是立体声就输出立体声（保住 BGM 声场）。"""
     v, v_sr = _read(vocal)
-    a, a_sr = _read(accompaniment)
+    a, a_sr = _read_multi(accompaniment)
     if v_sr != TARGET_SR:
         v = _resample(v, v_sr, TARGET_SR)
     if a_sr != TARGET_SR:
         a = _resample(a, a_sr, TARGET_SR)
 
-    n = max(len(v), len(a))
-    v = np.pad(v, (0, n - len(v)))
-    a = np.pad(a, (0, n - len(a)))
-    mixed = v * float(vocal_gain) + a
+    stereo = a.ndim == 2 and a.shape[1] >= 2
+    if stereo:
+        a = a[:, :2]
+        vocal_track = np.stack([v, v], axis=1)
+    else:
+        a = np.asarray(a).reshape(-1)
+        vocal_track = v
+
+    n = max(vocal_track.shape[0], a.shape[0])
+    # 时长必须基本一致：曾经因为把立体声 wav 当单声道读，伴奏长度翻倍，
+    # 混出来 337s（源 168s），听起来像「背景音乐变少/变怪」。
+    warning = ""
+    if vocal_track.shape[0] and a.shape[0]:
+        ratio = max(vocal_track.shape[0], a.shape[0]) / min(vocal_track.shape[0], a.shape[0])
+        if ratio > 1.25:
+            warning = f"人声与伴奏时长相差 {ratio:.2f} 倍"
+        # 接近 2 倍几乎只可能是「立体声被当单声道」回归：直接截断，
+        # 绝不再输出两倍时长。其它差异（人声被切掉头尾）保留伴奏尾巴。
+        if ratio >= 1.9 or ratio > 3.0:
+            warning += "，已按较短者截断"
+            n = min(vocal_track.shape[0], a.shape[0])
+    if stereo:
+        vocal_track = np.pad(vocal_track, ((0, max(0, n - vocal_track.shape[0])), (0, 0)))[:n]
+        a = np.pad(a, ((0, max(0, n - a.shape[0])), (0, 0)))[:n]
+    else:
+        vocal_track = np.pad(vocal_track, (0, max(0, n - vocal_track.shape[0])))[:n]
+        a = np.pad(a, (0, max(0, n - a.shape[0])))[:n]
+    mixed = vocal_track * float(vocal_gain) + a
 
     peak = float(np.max(np.abs(mixed))) if n else 0.0
     gain = 1.0
@@ -468,12 +521,15 @@ def mix_tracks(vocal: Path, accompaniment: Path, out_path: Path, vocal_gain: flo
         mixed = mixed * gain
 
     pcm = np.clip(mixed * 32767.0, -32768, 32767).astype(np.int16)
-    audio.write_wav(out_path, pcm, TARGET_SR, 1)
+    channels = 2 if stereo else 1
+    audio.write_wav(out_path, pcm.reshape(-1), TARGET_SR, channels)
     return {
         "output": str(out_path),
         "seconds": round(n / TARGET_SR, 3),
+        "channels": channels,
         "appliedGain": round(gain, 4),
         "peak": round(peak, 4),
+        "warning": warning,
     }
 
 
