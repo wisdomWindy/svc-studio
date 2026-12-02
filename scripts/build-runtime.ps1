@@ -17,7 +17,28 @@ if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue)) {
 $out = "runtime"
 $pyVer = "3.13.7"
 $embedUrl = "https://mirrors.huaweicloud.com/python/$pyVer/python-$pyVer-embed-amd64.zip"
-$pipIndex = "https://pypi.tuna.tsinghua.edu.cn/simple"
+# PyPI 索引：**官方优先**（GitHub 托管 runner 在境外，清华镜像常超时/空索引），
+# 失败后回落清华镜像。可用 SVCSTUDIO_PIP_INDEX 覆盖（分号分隔多个源）。
+if ($env:SVCSTUDIO_PIP_INDEX) {
+  $pipIndexes = $env:SVCSTUDIO_PIP_INDEX -split ";"
+} else {
+  $pipIndexes = @("https://pypi.org/simple", "https://pypi.tuna.tsinghua.edu.cn/simple")
+}
+$trustedHosts = @("--trusted-host", "pypi.org", "--trusted-host", "files.pythonhosted.org", "--trusted-host", "pypi.tuna.tsinghua.edu.cn")
+
+function Invoke-PipInstall {
+  param(
+    [string[]]$PipArgs,
+    [string]$Label
+  )
+  foreach ($idx in $pipIndexes) {
+    Write-Host "    pip install -i $idx  [$Label]"
+    & $python -m pip install --no-warn-script-location --retries 10 --timeout 60 @trustedHosts -i $idx @PipArgs
+    if ($LASTEXITCODE -eq 0) { return }
+    Write-Host "    源 $idx 失败，换下一个源重试" -ForegroundColor Yellow
+  }
+  throw "$Label 失败（已尝试：$($pipIndexes -join ' , ')）"
+}
 $wheelDir = Join-Path $env:TEMP "svcstudio-wheels"
 New-Item -ItemType Directory -Force -Path $wheelDir | Out-Null
 $torchWheelUrl = "https://mirror.sjtu.edu.cn/pytorch-wheels/cu128/torch-2.8.0%2Bcu128-cp313-cp313-win_amd64.whl"
@@ -77,12 +98,16 @@ $env:PATH = "$(Join-Path $out 'libs');$env:PATH"
 Write-Host "==> 安装 pip"
 $getPip = Join-Path $out "get-pip.py"
 & curl.exe -L --fail --silent --show-error -o $getPip "https://bootstrap.pypa.io/get-pip.py"
-& $python $getPip --no-warn-script-location -i $pipIndex
+$getPipOk = $false
+foreach ($idx in $pipIndexes) {
+  & $python $getPip --no-warn-script-location --retries 10 --timeout 60 @trustedHosts -i $idx
+  if ($LASTEXITCODE -eq 0) { $getPipOk = $true; break }
+  Write-Host "    get-pip 源 $idx 失败，换下一个" -ForegroundColor Yellow
+}
+if (-not $getPipOk) { throw "pip 安装失败（所有源都不可用）" }
 
 # Python 3.13 不再自带 setuptools；fairseq-fixed 的构建钩子需要它
-& $python -m pip install --no-warn-script-location -i $pipIndex "setuptools" "wheel"
-if ($LASTEXITCODE -ne 0) { throw "setuptools/wheel 安装失败" }
-if ($LASTEXITCODE -ne 0) { throw "pip 安装失败" }
+Invoke-PipInstall -PipArgs @("setuptools", "wheel") -Label "setuptools/wheel"
 
 Write-Host "==> 准备 cu128 轮子（fairseq-fixed 构建时要 import torch，必须先装 torch）"
 $torchWheel = Join-Path $wheelDir "torch-2.8.0+cu128-cp313-cp313-win_amd64.whl"
@@ -106,25 +131,28 @@ if (-not (Test-Path $audioWheel)) {
 }
 
 Write-Host "==> 安装 cu128 版 torch/torchaudio"
-& $python -m pip install --no-warn-script-location --no-deps --find-links $wheelDir "torch==2.8.0+cu128" "torchaudio==2.8.0+cu128"
+& $python -m pip install --no-warn-script-location --no-deps --no-index --find-links $wheelDir "torch==2.8.0+cu128" "torchaudio==2.8.0+cu128"
 if ($LASTEXITCODE -ne 0) { throw "cu128 torch 安装失败" }
 
 Write-Host "==> 安装其余依赖"
 # PyPI 偶发断流（IncompleteRead）：pip 自己重试不够，外层再重试并加大--retries/--timeout
+$depsArgs = @("--prefer-binary",
+  "numpy", "scipy", "librosa", "scikit-learn", "soundfile", "tensorboard", "faiss-cpu",
+  "matplotlib", "pandas", "loguru",
+  "omegaconf", "hydra-core", "tensorboardX", "demucs==4.1.0", "rich",
+  "beartype", "rotary-embedding-torch", "einops", "onnxruntime")
 $depsOk = $false
-for ($attempt = 1; $attempt -le 5; $attempt++) {
-  & $python -m pip install --no-warn-script-location --prefer-binary `
-    --retries 10 --timeout 60 `
-    -i $pipIndex --trusted-host pypi.tuna.tsinghua.edu.cn `
-    "numpy" "scipy" "librosa" "scikit-learn" "soundfile" "tensorboard" "faiss-cpu" `
-    "matplotlib" "pandas" "loguru" `
-    "omegaconf" "hydra-core" "tensorboardX" "demucs==4.1.0" "rich" `
-    "beartype" "rotary-embedding-torch" "einops" "onnxruntime"
-  if ($LASTEXITCODE -eq 0) { $depsOk = $true; break }
-  Write-Host "    第 $attempt 次依赖安装失败（多为网络断流），$(20 * $attempt) 秒后重试"
-  Start-Sleep -Seconds (20 * $attempt)
+for ($attempt = 1; $attempt -le 3; $attempt++) {
+  try {
+    Invoke-PipInstall -PipArgs $depsArgs -Label "运行依赖"
+    $depsOk = $true
+    break
+  } catch {
+    Write-Host "    第 $attempt 次依赖安装失败（多为网络断流），$(20 * $attempt) 秒后重试"
+    Start-Sleep -Seconds (20 * $attempt)
+  }
 }
-if (-not $depsOk) { throw "依赖安装失败（已重试 5 次，请检查网络或镜像源）" }
+if (-not $depsOk) { throw "依赖安装失败（已重试 3 次，请检查网络或镜像源）" }
 
 Write-Host "==> 安装 fairseq-fixed"
 $env:INCLUDE = Join-Path $out "include"
@@ -141,9 +169,7 @@ if ($env:SVCSTUDIO_FAIRSEQ_WHEEL_URL) {
     & $python -m pip install --no-warn-script-location --no-deps --force-reinstall $whl
     if ($LASTEXITCODE -eq 0) {
       Write-Host "    补 fairseq 运行时依赖（不含 torch/torchaudio）"
-      & $python -m pip install --no-warn-script-location -i $pipIndex --trusted-host pypi.tuna.tsinghua.edu.cn `
-        "cffi" "cython" "regex" "sacrebleu>=1.4.12" "tqdm" "bitarray" "packaging"
-      if ($LASTEXITCODE -ne 0) { throw "fairseq 依赖安装失败" }
+      Invoke-PipInstall -PipArgs @("cffi", "cython", "regex", "sacrebleu>=1.4.12", "tqdm", "bitarray", "packaging") -Label "fairseq 依赖"
       $installed = $true
       Write-Host "    已安装预编译 wheel + 依赖"
     }
@@ -151,8 +177,7 @@ if ($env:SVCSTUDIO_FAIRSEQ_WHEEL_URL) {
 }
 if (-not $installed) {
   Write-Host "    回退到源码构建"
-  & $python -m pip install --no-warn-script-location --no-build-isolation -i $pipIndex --trusted-host pypi.tuna.tsinghua.edu.cn "fairseq-fixed==0.12.3.1"
-  if ($LASTEXITCODE -ne 0) { throw "fairseq-fixed 安装失败" }
+  Invoke-PipInstall -PipArgs @("--no-build-isolation", "fairseq-fixed==0.12.3.1") -Label "fairseq-fixed（源码构建）"
 }
 
 Write-Host "==> 补丁：fairseq 的 torch.load 需要 weights_only=False"
