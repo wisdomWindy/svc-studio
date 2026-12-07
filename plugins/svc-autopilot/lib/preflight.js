@@ -9,6 +9,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { bootstrap } from './bootstrap.js'
 import { ensurePretrain, variantForPlan } from './pretrain.js'
 import { runWorker } from './worker.js'
 
@@ -112,6 +113,20 @@ export async function preflight({ config, runner = runWorker, repair = true, pla
     if (discovered) {
       // 运行时路径本身不存在时，以探测到的安装为准（否则等于没探测）
       effective = { ...effective, ...discovered, installRoot: discovered.installRoot }
+    } else if (effective.autoBootstrap === true) {
+      // 没有安装 SVC Studio：按需自举 runtime / upstream / ffmpeg
+      const boot = await bootstrap({ config: effective })
+      if (!boot.ok) {
+        return {
+          ok: false,
+          code: boot.code ?? 'AUT-1007',
+          config: effective,
+          missing: [{ id: 'bootstrap', state: 'fail', message: boot.error ?? '自举失败', fix: '检查网络后重试，或先安装 SVC Studio' }],
+          repaired: [],
+          doctor: null,
+        }
+      }
+      effective = { ...effective, ...boot.paths }
     }
   }
 

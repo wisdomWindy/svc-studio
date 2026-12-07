@@ -21,6 +21,20 @@ npm install -g ./svc-autopilot-<version>.tgz
 
 或在 DSH 中安装本仓库 `plugins/svc-autopilot` 目录。
 
+## 只装插件（自举）
+
+没有安装 SVC Studio 时，`plan` / `run` 会在 `autoBootstrap=true`（默认）下自动下载并校验：
+
+| 资源 | 来源 | 大小 |
+| --- | --- | --- |
+| 运行时（Python + torch + worker） | App release `v0.5.5` 的 33 个分片 | 3.36 GB |
+| 上游（源码 + pretrain + uvr5 分离/清洗模型） | `svc-bootstrap-v1` 的 3 个分片 | 3.1 GB |
+| ffmpeg / ffprobe | `svc-bootstrap-v1` | 38.6 MB |
+| 底模（按变体） | `pretrain-sovits44k-v1` | 0.3–0.4 GB |
+| 清洗模型（缺失时） | `dataset ensure-models` | 455 MB |
+
+流程：探测安装 → 未找到则下载分片并逐片 sha256 校验 → 拼接并校验整包 → 解压 → 再次探测 → doctor。
+
 ## 运行前提
 
 插件包只包含编排代码（约 26 KB），**不含**模型与运行时。需要先安装 SVC Studio，它提供：

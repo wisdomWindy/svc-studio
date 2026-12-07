@@ -86,6 +86,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   ffmpegPath: '',
   upstreamDir: '',
   pretrainDir: '',
+  autoBootstrap: true,
   spk: 'spk',
 })
 

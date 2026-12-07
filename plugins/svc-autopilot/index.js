@@ -37,6 +37,8 @@ export function resolveConfig(raw = {}) {
   if (!merged.ffmpegPath) merged.ffmpegPath = env.SVCSTUDIO_FFMPEG?.trim() || 'ffmpeg'
   if (!merged.upstreamDir) merged.upstreamDir = env.SVCSTUDIO_UPSTREAM?.trim() || join(merged.dataRoot, 'upstream')
   if (!merged.pretrainDir) merged.pretrainDir = env.SVCSTUDIO_PRETRAIN?.trim() || join(merged.dataRoot, '..', 'resources', 'pretrain')
+  if (merged.autoBootstrap === 'false' || merged.autoBootstrap === false) merged.autoBootstrap = false
+  else merged.autoBootstrap = Boolean(merged.autoBootstrap)
   merged.maxCandidates = clampInt(merged.maxCandidates, 1, 12)
   merged.maxHours = clampNumber(merged.maxHours, 0.5, 24)
   merged.gpuVramGb = clampNumber(merged.gpuVramGb, 2, 80)
