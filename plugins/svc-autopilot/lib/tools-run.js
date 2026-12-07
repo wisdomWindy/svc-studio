@@ -42,14 +42,14 @@ export function buildRunTools({ config, deps, runner }) {
       isConcurrencySafe: false,
       async execute(args) {
         try {
-          const pre = await preflight({ config })
-          if (!pre.ok) {
-            return { ok: false, code: pre.code ?? 'AUT-1006', missing: summarizeMissing(pre.missing), repaired: pre.repaired }
-          }
           const plan = args.planId
             ? JSON.parse(await readFile(join(config.dataRoot, 'autopilot', args.planId, 'plan.json'), 'utf8'))
             : await planOnce(args, config, runner)
           if (plan.status === 'rejected') return { ok: false, status: 'rejected', rejection: plan.rejection }
+          const pre = await preflight({ config, plan })
+          if (!pre.ok) {
+            return { ok: false, code: pre.code ?? 'AUT-1006', missing: summarizeMissing(pre.missing), repaired: pre.repaired, pretrain: pre.pretrain }
+          }
           const runId = `r-${Date.now().toString(36)}`
           const workspace = join(config.dataRoot, 'autopilot', runId)
           return await runPipeline({ runId, sources: args.sources, target: args.target, plan, workspace, config, deps })

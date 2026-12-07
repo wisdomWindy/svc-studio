@@ -57,7 +57,8 @@ npm install -g ./svc-autopilot-<version>.tgz
 
 1. 未配置或配错的运行时路径会先按常见安装目录自动探测（`D:\program\svcstudio\SVC Studio`、`%LOCALAPPDATA%\Programs\svc-studio`、`%ProgramFiles%\SVC Studio`）；
 2. 缺项时尝试自动修复：清洗模型缺失会调 `dataset ensure-models` 下载；
-3. 仍缺不可自动获取的项（运行时、底模、ffmpeg、GPU）→ 返回 `AUT-1006`，列出每项的 `message` 与 doctor 给的 `fix`，不进入后续阶段。
+3. **底模权重按需下载**：`run` 会按 `plan` 选中的变体（`vec768l12` / `vol_emb` / `tiny`）从本仓库的 `pretrain-sovits44k-v1` release 下载 `G_0.pth`、`D_0.pth`，逐文件校验 sha256 与大小，已存在且校验通过则跳过；断点续传（`.part` + Range）；
+4. 仍缺不可自动获取的项（运行时、ffmpeg、GPU）→ 返回 `AUT-1006`，列出每项的 `message` 与 doctor 给的 `fix`，不进入后续阶段。
 
 ## 限制
 
@@ -65,4 +66,5 @@ npm install -g ./svc-autopilot-<version>.tgz
 - 拒绝不是失败：不产生训练产物，只保留 `analysis.json` 供对照。
 - 单实例串行：第二个 run 返回 `AUT-5001`。
 - 取消在阶段边界生效，不强制结束子进程。
-- 自动下载只覆盖清洗模型；运行时/底模/ffmpeg 由 SVC Studio 安装包提供，缺了只能按 `AUT-1006` 的提示手工补齐。
+- 自动下载覆盖清洗模型与底模；运行时/ffmpeg 由 SVC Studio 安装包提供，缺了只能按 `AUT-1006` 的提示手工补齐。
+- 底模下载约 1.06 GB（三个变体合计），单次 `run` 只下载所选变体（约 0.4 GB）。

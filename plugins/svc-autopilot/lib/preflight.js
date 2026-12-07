@@ -9,6 +9,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { ensurePretrain, variantForPlan } from './pretrain.js'
 import { runWorker } from './worker.js'
 
 /** 这些 doctor 项没有自动下载源，缺了必须人工补 */
@@ -104,7 +105,7 @@ export async function repairMissing({ config, runner = runWorker, missing }) {
  * 启动前检查。
  * @returns {Promise<{ok:boolean, code?:string, config:any, missing:any[], repaired:string[], doctor:any}>}
  */
-export async function preflight({ config, runner = runWorker, repair = true }) {
+export async function preflight({ config, runner = runWorker, repair = true, plan = null, downloadPretrain = true }) {
   let effective = { ...config }
   if (!existsSync(effective.runtimePython ?? '')) {
     const discovered = discoverInstall()
@@ -142,7 +143,23 @@ export async function preflight({ config, runner = runWorker, repair = true }) {
   if (missing.length > 0) {
     return { ok: false, code: 'AUT-1006', config: effective, missing, repaired, doctor }
   }
-  return { ok: true, config: effective, missing: [], repaired, doctor, blocking }
+
+  // 底模：有 plan 时按 plan 的变体下载；没有 plan 时只报状态，不在 plan 阶段白下 400MB
+  let pretrain = null
+  if (downloadPretrain && plan) {
+    pretrain = await ensurePretrain({ config: effective, variants: variantForPlan(plan) })
+    if (!pretrain.ok) {
+      missing = pretrain.failed.map((item) => ({
+        id: 'pretrain',
+        state: 'fail',
+        message: item.error,
+        fix: '检查网络或手动放置底模到 pretrain/sovits44k',
+        blocking: true,
+      }))
+      return { ok: false, code: 'AUT-1006', config: effective, missing, repaired, doctor, pretrain }
+    }
+  }
+  return { ok: true, config: effective, missing: [], repaired, doctor, blocking, pretrain }
 }
 
 /** 给工具返回的简短缺失摘要 */
