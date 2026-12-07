@@ -1,6 +1,6 @@
 {
   "name": "svc-autopilot",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "description": "Analyze source audio, plan dataset/training/inference decisions, and produce SVC Autopilot plans with traceable rationale.",
   "main": "./index.js",
