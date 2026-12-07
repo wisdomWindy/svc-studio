@@ -9,6 +9,7 @@ import { evaluateGate } from './gate.js'
 import { buildPlan, makePlanId, writePlanArtifacts } from './plan.js'
 import { weightsFor } from './policy.js'
 import { classifyScenario } from './scenario.js'
+import { preflight, summarizeMissing } from './preflight.js'
 import { runWorker, WorkerError } from './worker.js'
 
 const JSON_OUTPUT = {
@@ -71,6 +72,19 @@ export function buildTools({ config, runner = runWorker }) {
  * @param {typeof runWorker} runner
  */
 export async function planOnce(args, config, runner) {
+  // 启动前检查：运行时/底模/ffmpeg 缺项时先尝试修复，修不好直接返回缺项清单
+  const pre = await preflight({ config, runner })
+  if (!pre.ok) {
+    return {
+      ok: false,
+      code: pre.code ?? 'AUT-1006',
+      message: '运行环境不完整，已尝试自动修复仍缺项',
+      missing: summarizeMissing(pre.missing),
+      repaired: pre.repaired,
+    }
+  }
+  config = pre.config
+
   // 分析对象永远是**素材**目录；目标歌/台词不参与素材质量判定
   const root = resolveAnalysisRoot(args.sources)
   const call = (sub) =>

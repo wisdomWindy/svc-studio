@@ -7,6 +7,7 @@ import { join } from 'node:path'
 
 import { planOnce } from './tools.js'
 import { cancelRun, getRun, listRuns } from './jobs.js'
+import { preflight, summarizeMissing } from './preflight.js'
 import { runPipeline } from './run.js'
 
 const JSON_OUTPUT = {
@@ -41,6 +42,10 @@ export function buildRunTools({ config, deps, runner }) {
       isConcurrencySafe: false,
       async execute(args) {
         try {
+          const pre = await preflight({ config })
+          if (!pre.ok) {
+            return { ok: false, code: pre.code ?? 'AUT-1006', missing: summarizeMissing(pre.missing), repaired: pre.repaired }
+          }
           const plan = args.planId
             ? JSON.parse(await readFile(join(config.dataRoot, 'autopilot', args.planId, 'plan.json'), 'utf8'))
             : await planOnce(args, config, runner)

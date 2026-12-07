@@ -34,6 +34,7 @@ test('analysis targets the source folder even when a target song is given', asyn
     const targetDir = join(root, 'song')
     const seen = []
     const runner = async ({ args }) => {
+      if (args[0] === 'doctor') return { json: { items: [] } }
       seen.push(args[args.indexOf('--root') + 1])
       return { json: GOOD[args[1]] ?? {} }
     }

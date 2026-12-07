@@ -85,6 +85,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   secondsPerStep: BUDGET.defaultSecondsPerStep,
   ffmpegPath: '',
   upstreamDir: '',
+  pretrainDir: '',
   spk: 'spk',
 })
 

@@ -51,10 +51,18 @@ npm install -g ./svc-autopilot-<version>.tgz
 | `maxCandidates` | 6 | 推理候选数上限 |
 | `delivery` | `both` | `both` / `mix` / `vocals` / `flac` / `wav` |
 
+## 启动前检查
+
+`plan` / `run` 在动手前先跑 worker 的 `doctor`：
+
+1. 未配置或配错的运行时路径会先按常见安装目录自动探测（`D:\program\svcstudio\SVC Studio`、`%LOCALAPPDATA%\Programs\svc-studio`、`%ProgramFiles%\SVC Studio`）；
+2. 缺项时尝试自动修复：清洗模型缺失会调 `dataset ensure-models` 下载；
+3. 仍缺不可自动获取的项（运行时、底模、ffmpeg、GPU）→ 返回 `AUT-1006`，列出每项的 `message` 与 doctor 给的 `fix`，不进入后续阶段。
+
 ## 限制
 
 - 素材门禁：有效时长 <5 分钟、静音 >70%、削波 >5%、无人声、带宽 <2kHz、DNSMOS <1.8（1.8–2.3 需清洗复评）会被拒绝。
 - 拒绝不是失败：不产生训练产物，只保留 `analysis.json` 供对照。
 - 单实例串行：第二个 run 返回 `AUT-5001`。
 - 取消在阶段边界生效，不强制结束子进程。
-- 无启动前 preflight：缺少运行时只报 `AUT-1002`。
+- 自动下载只覆盖清洗模型；运行时/底模/ffmpeg 由 SVC Studio 安装包提供，缺了只能按 `AUT-1006` 的提示手工补齐。
