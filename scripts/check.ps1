@@ -35,6 +35,7 @@ Step "error cases" { & python docs/requests/intent_770b99fe990a4a0d/tools/check_
 Step "error codes" { & python docs/requests/intent_770b99fe990a4a0d/tools/check_error_codes.py }
 Step "dll gate selftest" { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-verify-dlls.ps1 }
 Step "bundle budget" { & node scripts/assert-budget.mjs }
+Step "no plugin in bundle" { & node scripts/assert-no-plugin-bundle.mjs }
 
 if (-not $SkipRust) {
   Step "cargo fmt" { & $cargo fmt --manifest-path src-tauri/Cargo.toml --check }
