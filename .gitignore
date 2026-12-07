@@ -73,3 +73,7 @@ docs/
 
 # 运行时发布资产（本地生成，不入库）
 /runtime-dist/
+
+# 插件详情文档需要入库（docs/ 全局忽略会误伤）
+!plugins/svc-autopilot/docs/
+!plugins/svc-autopilot/docs/**

@@ -1,0 +1,60 @@
+# SVC Autopilot
+
+把 SVC Studio 的多步流程（数据集 → 预处理 → 训练 → 推理）交给 Agent 自动编排：分析素材、按规则选参、生成候选、评分选优、交付成品与报告。
+
+## 工具
+
+| 工具 | 作用 |
+| --- | --- |
+| `svc_autopilot_plan` | 只分析不训练：`analysis.json` + `plan.json`，素材不可用直接拒绝 |
+| `svc_autopilot_run` | 端到端：数据集 → 训练 → 推理 → 交付 |
+| `svc_autopilot_status` | 运行状态与阶段进度 |
+| `svc_autopilot_cancel` | 阶段边界取消（单实例串行） |
+| `svc_autopilot_report` | 决策、候选评分、交付清单（`report.json` / `report.md`） |
+| `svc_autopilot_projects` | 已有计划与运行 |
+
+## 安装
+
+```
+npm install -g ./svc-autopilot-<version>.tgz
+```
+
+或在 DSH 中安装本仓库 `plugins/svc-autopilot` 目录。
+
+## 运行前提
+
+插件包只包含编排代码（约 26 KB），**不含**模型与运行时。需要先安装 SVC Studio，它提供：
+
+| 依赖 | 位置 | 大小 |
+| --- | --- | --- |
+| Python 运行时 + torch | `data/runtime` | ~12 GB |
+| so-vits-svc 上游 | `resources/upstream` | ~1.5 GB |
+| 底模权重 | `data/pretrain/sovits44k`、`nsf_hifigan` | ~1.1 GB |
+| ffmpeg | `resources/bin/ffmpeg.exe` | ~105 MB |
+| DNSMOS ONNX | `resources/pretrain/dnsmos` | 数 MB |
+
+分离/清洗模型在 `weights=auto` 时由 `dataset ensure-models` 按需下载（清洗约 455 MB），失败则跳过并记 `degraded`。
+
+## 配置
+
+见 `lib/policy.js` 的 `DEFAULT_CONFIG`；常用项：
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `dataRoot` | `~/.svcstudio` | 数据根（项目/模型/权重） |
+| `runtimePython` | `<dataRoot>/runtime/python.exe` | 运行时 Python |
+| `workerModule` | `<dataRoot>/worker` | `svc_bridge` 所在目录 |
+| `ffmpegPath` | `ffmpeg` | ffmpeg 可执行文件 |
+| `upstreamDir` | `<dataRoot>/upstream` | so-vits-svc 上游目录 |
+| `qualityPreference` | `balanced` | `fast` / `balanced` / `best` |
+| `maxHours` | 8 | 单次训练预算硬上限 |
+| `maxCandidates` | 6 | 推理候选数上限 |
+| `delivery` | `both` | `both` / `mix` / `vocals` / `flac` / `wav` |
+
+## 限制
+
+- 素材门禁：有效时长 <5 分钟、静音 >70%、削波 >5%、无人声、带宽 <2kHz、DNSMOS <1.8（1.8–2.3 需清洗复评）会被拒绝。
+- 拒绝不是失败：不产生训练产物，只保留 `analysis.json` 供对照。
+- 单实例串行：第二个 run 返回 `AUT-5001`。
+- 取消在阶段边界生效，不强制结束子进程。
+- 无启动前 preflight：缺少运行时只报 `AUT-1002`。
