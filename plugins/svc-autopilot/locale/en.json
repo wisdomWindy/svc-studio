@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "SVC Autopilot",
+    "description": "Analyzes source audio and plans dataset, training, and inference parameters with traceable rationale. Rejects unusable material instead of training on it.",
+    "detail": "docs/DETAIL.md"
+  }
+}

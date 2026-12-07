@@ -1,0 +1,4 @@
+- insert:
+    - id: svc-autopilot
+      name: '@local/svc-autopilot'
+      config: {}
