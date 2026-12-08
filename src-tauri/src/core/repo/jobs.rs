@@ -183,6 +183,18 @@ pub fn counts_by_status(conn: &Connection) -> AppResult<Vec<JobStatusCount>> {
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+/// 运行中任务数：`running` 与 `stopping` 都算在跑。
+///
+/// 关闭窗口前的「要不要先确认」判断与任务页的「运行中」计数必须同口径，
+/// 所以两边都走这里，不在调用方各写一份状态字符串比较。
+pub fn running_count(conn: &Connection) -> AppResult<i64> {
+    Ok(counts_by_status(conn)?
+        .iter()
+        .filter(|c| c.status == "running" || c.status == "stopping")
+        .map(|c| c.count)
+        .sum())
+}
+
 /// 启动对账：进程句柄已不在的 running/stopping 任务一律标记 interrupted（spec §15）。
 pub fn reconcile(conn: &Connection, now: &str) -> AppResult<Vec<String>> {
     let mut stmt =
@@ -336,6 +348,32 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn running_count_matches_the_task_page_semantics() {
+        // 关窗确认与任务页的「运行中」必须同口径：running + stopping 都算，
+        // queued / succeeded / cancelled 不算。用内存库，不依赖临时目录。
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE jobs (id TEXT PRIMARY KEY, type TEXT, status TEXT, progress REAL, created_at TEXT);",
+        )
+        .unwrap();
+        for (id, status) in [
+            ("job_r", "running"),
+            ("job_s", "stopping"),
+            ("job_q", "queued"),
+            ("job_d", "succeeded"),
+            ("job_c", "cancelled"),
+        ] {
+            conn.execute(
+                "INSERT INTO jobs (id,type,status,progress,created_at)
+                 VALUES (?1,'train',?2,0,'2026-01-01T00:00:00Z')",
+                rusqlite::params![id, status],
+            )
+            .unwrap();
+        }
+        assert_eq!(running_count(&conn).unwrap(), 2);
     }
 
     #[test]

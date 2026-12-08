@@ -15,6 +15,26 @@ const TONE: Record<string, string> = {
 };
 const LABEL: Record<string, string> = { pass: "通过", warn: "警告", fail: "失败" };
 
+/** 关闭窗口时的行为。值直接落到 settings 的 `close_behavior`，后端按它分流。 */
+type CloseBehavior = "tray" | "quit";
+
+const CLOSE_BEHAVIOR_OPTIONS: ReadonlyArray<{
+  value: CloseBehavior;
+  label: string;
+  hint: string;
+}> = [
+  {
+    value: "tray",
+    label: "最小化到托盘",
+    hint: "窗口收进托盘，训练与推理继续在后台跑；双击托盘图标可重新打开。",
+  },
+  {
+    value: "quit",
+    label: "直接退出",
+    hint: "结束软件进程。有任务正在运行时，会先确认再退出并停止任务。",
+  },
+];
+
 export function SettingsPage() {
   const [boot, setBoot] = useState<BootstrapInfo | null>(null);
   const [doctor, setDoctor] = useState<DoctorReport | null>(null);
@@ -22,6 +42,8 @@ export function SettingsPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>("tray");
+  const [closeBehaviorError, setCloseBehaviorError] = useState<string | null>(null);
   const [donateOpen, setDonateOpen] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -45,6 +67,9 @@ export function SettingsPage() {
       .then((value) => {
         const stored = value.values.theme;
         if (stored === "light" || stored === "dark") setTheme(stored);
+        // 关闭行为缺省 = 最小化到托盘（后端同样按缺省处理，这里只是展示副本）
+        const storedClose = value.values.close_behavior;
+        if (storedClose === "tray" || storedClose === "quit") setCloseBehavior(storedClose);
       })
       .catch(() => undefined);
   }, []);
@@ -84,6 +109,23 @@ export function SettingsPage() {
       /* 浏览器预览下忽略 */
     }
   }
+
+  async function chooseCloseBehavior(next: CloseBehavior) {
+    const previous = closeBehavior;
+    setCloseBehavior(next);
+    setCloseBehaviorError(null);
+    try {
+      await backend.setSetting("close_behavior", next);
+    } catch {
+      // 只在当前选择仍是这次的新值时才回滚，避免盖掉用户随后点的另一个选项
+      setCloseBehavior((current) => (current === next ? previous : current));
+      setCloseBehaviorError("关闭行为保存失败，已保持原设置。");
+    }
+  }
+
+  const activeCloseBehavior = CLOSE_BEHAVIOR_OPTIONS.find(
+    (option) => option.value === closeBehavior,
+  );
 
   return (
     <>
@@ -164,6 +206,37 @@ export function SettingsPage() {
           )}
         </div>
       </div>
+
+      <section className="mt-3 rounded-lg border border-line bg-surface p-3.5">
+        <div className="text-[13px] font-medium">窗口与退出</div>
+        <div className="mt-2 flex items-center justify-between gap-3">
+          <span className="whitespace-nowrap text-[12px] text-muted">关闭窗口时</span>
+          <fieldset className="min-w-0 shrink-0">
+            <legend className="sr-only">关闭窗口时</legend>
+            <div className="inline-flex rounded-md border border-line bg-raised p-0.5">
+              {CLOSE_BEHAVIOR_OPTIONS.map((option) => (
+                <label key={option.value} className="cursor-pointer">
+                  <input
+                    type="radio"
+                    name="close-behavior"
+                    value={option.value}
+                    checked={closeBehavior === option.value}
+                    onChange={() => void chooseCloseBehavior(option.value)}
+                    className="peer sr-only"
+                  />
+                  <span className="inline-flex h-7 items-center rounded px-2.5 text-[12px] text-muted hover:text-ink peer-checked:bg-accent/15 peer-checked:text-ink peer-focus-visible:ring-2 peer-focus-visible:ring-accent/60">
+                    {option.label}
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        </div>
+        <p className="mt-1.5 text-[11px] leading-relaxed text-muted">{activeCloseBehavior?.hint}</p>
+        {closeBehaviorError && (
+          <p className="mt-1 text-[11px] text-danger">{closeBehaviorError}</p>
+        )}
+      </section>
 
       <p className="mt-3 text-[11px] leading-relaxed text-muted">
         本软件包含 so-vits-svc（AGPL-3.0）。源码与构建方式随安装包提供；不内置任何第三方模型权重；诊断包不包含音频、特征或权重。

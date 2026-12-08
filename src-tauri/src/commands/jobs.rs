@@ -64,11 +64,8 @@ pub struct JobsSummary {
 #[tauri::command]
 pub fn jobs_summary(state: State<'_, AppPaths>) -> AppResult<JobsSummary> {
     let counts = state.db.with(jobs::counts_by_status)?;
-    let running = counts
-        .iter()
-        .filter(|c| c.status == "running" || c.status == "stopping")
-        .map(|c| c.count)
-        .sum();
+    // 「运行中」口径（running + stopping）与关闭窗口前的确认判断共用一处实现。
+    let running = state.db.with(jobs::running_count)?;
     Ok(JobsSummary { counts, running })
 }
 

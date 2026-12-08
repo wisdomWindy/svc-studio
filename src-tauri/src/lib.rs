@@ -5,6 +5,7 @@ mod error;
 mod infra;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use tauri::Manager;
@@ -12,6 +13,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::core::runner::Runner;
 use crate::core::scheduler::Scheduler;
+use crate::core::window_behavior::{decide_close_action, CloseAction, CloseBehavior};
 use crate::infra::db::{now_iso, Db};
 
 /// 首次启动把随包清单放进数据目录（不覆盖用户已导入的版本）。
@@ -40,6 +42,8 @@ pub struct AppPaths {
     pub dataset_lock: Arc<core::dataset_lock::DatasetLock>,
     /// 最近一次自检里读到的显卡信息（名称、显存）。
     pub gpu: Arc<std::sync::Mutex<Option<(String, i64)>>>,
+    /// 退出确认框正在等用户回答。这期间窗口若被意外收掉，不允许隐式退出把任务带走。
+    pub quit_confirming: AtomicBool,
 }
 
 fn init_state() -> Result<AppPaths, String> {
@@ -77,13 +81,14 @@ fn init_state() -> Result<AppPaths, String> {
         dataset_lock: Arc::new(core::dataset_lock::DatasetLock::new()),
         doctor: Arc::new(std::sync::Mutex::new(None)),
         gpu: Arc::new(std::sync::Mutex::new(None)),
+        quit_confirming: AtomicBool::new(false),
         reconciled,
     })
 }
 
 fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     use tauri::menu::{Menu, MenuItem};
-    use tauri::tray::TrayIconBuilder;
+    use tauri::tray::{TrayIconBuilder, TrayIconEvent};
 
     let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
@@ -94,15 +99,15 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
-                }
-            }
+            "show" => show_main_window(app),
             "quit" => app.exit(0),
             _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            // 双击托盘图标 = 把窗口找回来。单击不抢事件，仍只由右键菜单承担。
+            if matches!(event, TrayIconEvent::DoubleClick { .. }) {
+                show_main_window(tray.app_handle());
+            }
         });
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
@@ -111,16 +116,121 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// 关闭窗口 = 收进托盘，不杀任务（G4）。真正退出走托盘菜单的"退出"。
-fn setup_close_to_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+/// 把主窗口找回来：隐藏到托盘的窗口必须 `show()`（只 `unminimize()` 不会让隐藏窗口出现），
+/// 再解最小化、抬到最上层。托盘菜单、托盘双击、单实例回调共用这一处。
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        bring_window_to_front(&window);
+    }
+}
+
+/// 读取用户选择的关闭行为。每次关窗现读，设置页改完立即生效，不做内存缓存。
+fn read_close_behavior(app: &tauri::AppHandle) -> CloseBehavior {
+    let Some(state) = app.try_state::<AppPaths>() else {
+        return CloseBehavior::default();
+    };
+    match state
+        .db
+        .with(|c| crate::core::repo::settings::get_raw(c, "close_behavior"))
+    {
+        Ok(raw) => {
+            let parsed = raw
+                .as_deref()
+                .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok());
+            CloseBehavior::parse(parsed.as_ref())
+        }
+        Err(err) => {
+            tracing::warn!(%err, "读取关闭行为失败，按默认收进托盘");
+            CloseBehavior::default()
+        }
+    }
+}
+
+/// 有任务在跑时的二次确认。用异步 `show_with_result`，不在主线程阻塞（插件禁止 `blocking_show`）。
+/// 对话框弹不出来时回调不会执行 → 窗口留着、任务继续，等价于用户取消。
+fn confirm_exit(app: &tauri::AppHandle, running: i64) {
+    use tauri_plugin_dialog::{
+        DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+    };
+
+    if let Some(state) = app.try_state::<AppPaths>() {
+        state.quit_confirming.store(true, Ordering::SeqCst);
+    }
+
+    let handle = app.clone();
+    app.dialog()
+        .message(format!(
+            "还有 {running} 个任务正在运行。退出会停止这些任务，未完成的进度可能丢失。"
+        ))
+        .title("退出 SVC Studio？")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "退出并停止任务".to_string(),
+            "取消".to_string(),
+        ))
+        .show_with_result(move |result| {
+            if let Some(state) = handle.try_state::<AppPaths>() {
+                state.quit_confirming.store(false, Ordering::SeqCst);
+            }
+            // 只有「确认」才退出：Custom 必须正好是我们给确认按钮的文案。
+            // 对话框被系统提前拆掉时 rfd 可能回 Ok/Cancel，这两种都按保守方向处理。
+            let confirmed = match &result {
+                MessageDialogResult::Ok | MessageDialogResult::Yes => true,
+                MessageDialogResult::Custom(label) => label == "退出并停止任务",
+                _ => false,
+            };
+            tracing::info!(?result, confirmed, "退出确认框结果");
+            if confirmed {
+                handle.exit(0);
+            }
+        });
+}
+
+/// 关闭窗口按设置分流：默认收进托盘（G4 不误杀任务），可改为直接退出。
+fn handle_close_requested(
+    app: &tauri::AppHandle,
+    window: &tauri::WebviewWindow,
+    api: &tauri::CloseRequestApi,
+) {
+    let behavior = read_close_behavior(app);
+    // 读不到任务数时按「有任务」处理：宁可多问一次，也不静默杀掉正在跑的任务。
+    let running = app
+        .try_state::<AppPaths>()
+        .and_then(|state| state.db.with(crate::core::repo::jobs::running_count).ok())
+        .unwrap_or(1);
+
+    match decide_close_action(behavior, running) {
+        CloseAction::HideToTray => {
+            tracing::info!("关闭窗口：收进托盘");
+            api.prevent_close();
+            let _ = window.hide();
+        }
+        CloseAction::ExitNow => {
+            tracing::info!("关闭窗口：直接退出（无运行中任务）");
+            app.exit(0);
+        }
+        CloseAction::ConfirmExit => {
+            api.prevent_close();
+            // 关闭事件里直接弹模态框会和窗口销毁流程抢时序（实测偶发：确认框刚出现
+            // 进程就退出），所以把对话框排到事件循环下一轮再弹。
+            let handle = app.clone();
+            if let Err(err) = app.run_on_main_thread(move || confirm_exit(&handle, running)) {
+                tracing::warn!(%err, "安排退出确认失败，保持窗口");
+            }
+        }
+    }
+}
+
+fn setup_close_handler(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     use tauri::WindowEvent;
 
     if let Some(window) = app.get_webview_window("main") {
         let handle = window.clone();
         window.on_window_event(move |event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = handle.hide();
+                handle_close_requested(handle.app_handle(), &handle, api);
             }
         });
     }
@@ -348,17 +458,13 @@ pub fn run() {
 
     install_panic_hook();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         // 单实例必须**第一个**注册（官方要求）：第二次启动时不再开新进程，
         // 而是把已有窗口拉到**最上层**。否则会出现多个副本同时抢 GPU、写同一个数据库。
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             svc_step("single-instance: 检测到已有实例，切到前台");
-            if let Some(window) = tauri::Manager::get_webview_window(app, "main") {
-                // 可能被最小化，也可能被「关闭即隐藏」到托盘
-                let _ = window.unminimize();
-                let _ = window.show();
-                bring_window_to_front(&window);
-            }
+            // 可能被最小化，也可能被「关闭即隐藏」到托盘；两种情况都要把窗口找回来。
+            show_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -393,7 +499,7 @@ pub fn run() {
             );
             app.manage(state);
             setup_tray(app)?;
-            setup_close_to_tray(app)?;
+            setup_close_handler(app)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -469,8 +575,105 @@ pub fn run() {
             commands::inference::import_model_upload,
             commands::runner::run_diagnostics
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app, event| {
+        // 隐式退出（最后一个窗口没了、code=None）在确认框还开着时不能发生：
+        // 实测偶发「确认框刚出现、进程就以 0 退出」，那是把正在跑的任务静默带走了。
+        if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
+            tracing::info!(?code, "ExitRequested");
+            let confirming = app
+                .try_state::<AppPaths>()
+                .map(|state| state.quit_confirming.load(Ordering::SeqCst))
+                .unwrap_or(false);
+            if code.is_none() && confirming {
+                tracing::warn!("退出确认进行中却收到隐式退出，已阻止");
+                api.prevent_exit();
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod close_behavior_tests {
+    /// 源码级守卫：关闭窗口必须按设置分流，托盘双击必须能把窗口找回来。
+    ///
+    /// 真实问题：`close_behavior` 键在白名单里躺了很久却没有任何消费方，
+    /// 用户改设置完全没用；托盘只能右键菜单找窗口，双击毫无反应。
+    const SRC: &str = include_str!("lib.rs");
+
+    #[test]
+    fn close_handler_consults_the_setting() {
+        assert!(
+            SRC.contains("fn read_close_behavior"),
+            "必须从设置里读取关闭行为，不能写死收进托盘"
+        );
+        assert!(
+            SRC.contains("decide_close_action("),
+            "关闭分流必须走可测试的决策函数"
+        );
+        assert!(
+            SRC.contains("fn handle_close_requested"),
+            "关闭事件必须集中在一处处理"
+        );
+        // 拼出来再比，避免守卫把自身源码里的字面量当成旧实现。
+        let old = ["setup_close", "_to_tray"].concat();
+        assert!(
+            !SRC.contains(&old),
+            "旧的「一律收进托盘」实现必须被替换，不能留两份"
+        );
+    }
+
+    #[test]
+    fn tray_double_click_restores_the_window() {
+        let start = SRC.find("fn setup_tray").expect("缺少托盘初始化");
+        let end = SRC[start..]
+            .find("fn show_main_window")
+            .map(|p| start + p)
+            .unwrap_or(SRC.len());
+        let tray = &SRC[start..end];
+        assert!(
+            tray.contains("on_tray_icon_event"),
+            "托盘必须订阅图标事件，否则双击没有反应"
+        );
+        assert!(
+            tray.contains("TrayIconEvent::DoubleClick"),
+            "双击托盘图标要显示窗口"
+        );
+        assert!(
+            tray.contains("show_main_window"),
+            "托盘事件必须复用统一的窗口还原实现"
+        );
+    }
+
+    #[test]
+    fn window_restore_is_shared() {
+        assert!(SRC.contains("fn show_main_window"), "应存在统一的窗口还原函数");
+        assert!(
+            SRC.contains("\"show\" => show_main_window(app)"),
+            "托盘菜单「显示主窗口」必须复用同一实现"
+        );
+        assert!(
+            SRC.contains("fn confirm_exit"),
+            "直接退出且有运行中任务时必须先确认"
+        );
+    }
+
+    #[test]
+    fn implicit_exit_cannot_kill_running_tasks() {
+        // 实测偶发：确认框刚出现，窗口被收掉，进程以 0 退出，把运行中任务静默带走。
+        // 因此隐式退出（code=None）在确认进行中必须被拦住。
+        assert!(
+            SRC.contains("quit_confirming"),
+            "需要有「确认框进行中」的状态位"
+        );
+        assert!(SRC.contains("prevent_exit"), "隐式退出必须可被阻止");
+        assert!(
+            SRC.contains("ExitRequested"),
+            "必须在 RunEvent::ExitRequested 上做守卫"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -501,16 +704,25 @@ mod single_instance_tests {
 
     #[test]
     fn second_instance_brings_window_to_front() {
-        // 第二个实例被拦下时要把已有窗口抬到最上层，否则用户以为没反应
+        // 第二个实例被拦下时要把已有窗口抬到最上层，否则用户以为没反应。
+        // 还原逻辑已收口到 show_main_window（托盘菜单/双击/单实例共用），
+        // 所以这里检查回调复用它，再检查它内部仍然走置顶实现。
         let idx = SRC.find("tauri_plugin_single_instance::init").expect("缺少单实例插件");
         let end = SRC[idx..]
             .find(".plugin(tauri_plugin_dialog::init())")
             .map(|p| idx + p)
             .unwrap_or(SRC.len());
         let callback = &SRC[idx..end];
-        assert!(callback.contains("get_webview_window"), "应获取主窗口");
+        assert!(callback.contains("show_main_window"), "应把主窗口找回来");
+        let restore = SRC.find("fn show_main_window").expect("缺少窗口还原实现");
+        let restore_end = SRC[restore..]
+            .find("fn read_close_behavior")
+            .map(|p| restore + p)
+            .unwrap_or(SRC.len());
+        let body = &SRC[restore..restore_end];
+        assert!(body.contains("get_webview_window"), "应获取主窗口");
         assert!(
-            callback.contains("bring_window_to_front"),
+            body.contains("bring_window_to_front"),
             "必须调用置顶逻辑（只 set_focus 在 Windows 上会被前台锁忽略）"
         );
     }
