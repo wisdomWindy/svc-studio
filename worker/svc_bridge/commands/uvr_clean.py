@@ -204,11 +204,40 @@ def ensure_models(steps: List[str], on_event=None) -> Dict[str, Any]:
 
 
 
+def _apply_librosa_compat() -> None:
+    """uvr5_pack 是 2021 年的代码；librosa 1.x 把 `n_fft` / `orig_sr` / `target_sr` 改成仅关键字参数，
+    老代码用位置参数会直接 TypeError（实测 stft、resample 都踩到）。
+
+    这里在加载 pack 之前包一层，让位置参数继续可用；不去逐处改第三方源码，
+    这样以后整包更新 uvr5_pack 也不会丢补丁。
+    """
+    import librosa
+
+    if getattr(librosa, "_svc_positional_compat", False):
+        return
+
+    stft = librosa.stft
+    resample = librosa.resample
+
+    def stft_compat(y, n_fft=None, *args, **kwargs):
+        return stft(y, n_fft=n_fft, *args, **kwargs)
+
+    def resample_compat(y, orig_sr=None, target_sr=None, *args, **kwargs):
+        return resample(y, orig_sr=orig_sr, target_sr=target_sr, *args, **kwargs)
+
+    librosa.stft = stft_compat
+    librosa.resample = resample_compat
+    # pack 里还有 `librosa.core.resample(...)` 的调用，改顶层属性不会影响它
+    librosa.core.resample = resample_compat
+    librosa._svc_positional_compat = True
+
+
 def _load_uvr5_modules():
     """把 uvr5_pack 加进 sys.path，返回 (Nets, CascadedNet, spec_utils, ModelParameters, inference)。"""
     pack_dir = upstream_dir() / "uvr5_pack"
     if not pack_dir.is_dir():
         raise RuntimeError(f"缺少 uvr5_pack：{pack_dir}")
+    _apply_librosa_compat()
     if str(pack_dir) not in sys.path:
         sys.path.insert(0, str(pack_dir))
     from lib_v5 import nets_61968KB as Nets  # noqa: PLC0415

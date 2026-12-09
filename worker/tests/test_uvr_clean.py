@@ -28,6 +28,28 @@ def test_parse_steps_rejects_unknown() -> None:
         uvr_clean.parse_steps("dereverb,reverb")
 
 
+def test_librosa_compat_keeps_uvr5_positional_calls_working() -> None:
+    """uvr5_pack 用位置参数调 librosa.stft / resample；librosa 1.x 改成仅关键字。
+
+    这条回归测试保证兼容垫片真的生效：直接按 pack 的写法调用不再抛 TypeError。
+    """
+    librosa = pytest.importorskip("librosa")
+    np = pytest.importorskip("numpy")
+
+    uvr_clean._apply_librosa_compat()
+
+    wave = np.zeros(4096, dtype=np.float32)
+    spec = librosa.stft(wave, 1024, hop_length=256)
+    assert spec.shape[0] == 513
+
+    out = librosa.resample(wave, 44100, 22050)
+    assert out.shape[0] < wave.shape[0]
+
+    # pack 里还有 librosa.core.resample 的调用点
+    core_out = librosa.core.resample(wave, 44100, 22050, res_type="scipy")
+    assert core_out.shape[0] < wave.shape[0]
+
+
 def test_parse_steps_off_returns_empty() -> None:
     assert uvr_clean.parse_steps("") == []
     assert uvr_clean.parse_steps("none") == []
