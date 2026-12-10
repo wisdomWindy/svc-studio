@@ -355,10 +355,6 @@ export function PreprocessPage() {
                 <li>去训练页点「重新训练」（把旧 checkpoint 归档，logs 变空）</li>
                 <li>再点开始训练 → 会自动种入 <code>tiny/vec768l12_vol_emb</code> 底座，从第 1 步微调</li>
               </ol>
-              <p className="mt-1 text-warn">
-                模型结构会变（filter_channels 768 → 512、上采样首层 512 → 400）：旧 checkpoint
-                不能沿用，必须重新预处理 + 重新训练；推理时也要用配套的 config（模型卡会自动带）。
-              </p>
             </div>
           )}
           <label className="mt-1 flex items-center gap-2 text-[12px] text-muted">
