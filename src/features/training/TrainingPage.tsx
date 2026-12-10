@@ -505,14 +505,6 @@ export function TrainingPage() {
                     ? `${Math.round((baseInfo.gBytes + baseInfo.dBytes) / 1024 ** 2)} MB`
                     : `${((baseInfo.gBytes + baseInfo.dBytes) / 1024 ** 3).toFixed(2)} GB`}
                 </div>
-                <p className="mt-1 text-[11px] leading-relaxed text-muted">
-                  变体由项目配置自动决定：普通 → <code>vec768l12</code>；开响度嵌入 →
-                  <code>vec768l12/vol_emb</code>；TINY + 响度嵌入 → <code>tiny/vec768l12_vol_emb</code>。
-                </p>
-                <p className="mt-1 text-[11px] leading-relaxed text-muted">
-                  logs 为空时会自动从底座开始微调（第 1 步起）：歌唱能力来自底座，你的数据只负责音色。
-                  已有 checkpoint 时不会被覆盖。
-                </p>
                 <p className="mt-1 text-[11px] leading-relaxed text-warn">
                   刚改过「响度嵌入 / TINY」的话，先点「重新训练」归档旧 checkpoint，否则会沿用旧进度、
                   用不上新底座。
