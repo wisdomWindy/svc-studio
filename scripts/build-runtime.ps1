@@ -290,6 +290,28 @@ foreach ($model in $uvrModels) {
   Write-Host ("    {0}：{1} MB" -f $model.name, [math]::Round((Get-Item $dest).Length / 1MB, 1))
 }
 
+Write-Host "==> 预置训练底模（vec768l12，G_0 + D_0，约 378 MB）"
+$baseDir = Join-Path $out "pretrain\sovits44k\vec768l12"
+New-Item -ItemType Directory -Force -Path $baseDir | Out-Null
+$baseRelease = "https://github.com/wisdomWindy/svc-studio/releases/download/pretrain-sovits44k-v1"
+$baseFiles = @(
+  @{ name = "G_0.pth"; asset = "vec768l12__G_0.pth"; minMb = 190 },
+  @{ name = "D_0.pth"; asset = "vec768l12__D_0.pth"; minMb = 170 }
+)
+foreach ($item in $baseFiles) {
+  $dest = Join-Path $baseDir $item.name
+  $minBytes = $item.minMb * 1MB
+  if ((Test-Path $dest) -and ((Get-Item $dest).Length -ge $minBytes)) {
+    Write-Host ("    已存在 {0}（{1} MB）" -f $item.name, [math]::Round((Get-Item $dest).Length / 1MB, 1))
+    continue
+  }
+  & curl.exe -L --fail --retry 5 --retry-all-errors --connect-timeout 20 -C - -o $dest "$baseRelease/$($item.asset)"
+  if (-not ((Test-Path $dest) -and ((Get-Item $dest).Length -ge $minBytes))) {
+    throw ("训练底模下载失败：{0}" -f $item.name)
+  }
+  Write-Host ("    {0}：{1} MB" -f $item.name, [math]::Round((Get-Item $dest).Length / 1MB, 1))
+}
+
 Write-Host "==> 自检"
 & $python -c "import torch, sys; print('python', sys.version.split()[0], 'torch', torch.__version__, 'cuda', torch.cuda.is_available()); from fairseq import checkpoint_utils; print('fairseq ok')"
 if ($LASTEXITCODE -ne 0) { throw "GPU 运行时自检失败" }

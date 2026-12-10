@@ -470,8 +470,8 @@ export function TrainingPage() {
               </>
             ) : (
               <p className="mt-1 text-[11px] leading-relaxed text-warn">
-                没有底座时将从零训练：说话素材训不出唱歌能力。把底模放进
-                「数据目录\pretrain\sovits44k\vec768l12\」（G_0.pth + D_0.pth）。
+                没有底座时将从零训练：说话素材训不出唱歌能力。默认底座随运行时一起安装；
+              也可手动放进「数据目录\pretrain\sovits44k\vec768l12\」（G_0.pth + D_0.pth）。
               </p>
             )}
           </div>

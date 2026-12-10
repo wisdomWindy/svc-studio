@@ -510,9 +510,18 @@ pub fn base_model_dir(encoder: &str) -> std::path::PathBuf {
         .join(encoder)
 }
 
-/// 底座是否可用（G/D 成对）。返回 (目录, G 大小, D 大小)。
-pub fn base_model_info(encoder: &str) -> Option<(std::path::PathBuf, u64, u64)> {
-    let dir = base_model_dir(encoder);
+/// 随运行时安装的底模目录（1.0.7 起底模打进运行时静态资产）。
+pub fn runtime_base_model_dir(encoder: &str) -> std::path::PathBuf {
+    crate::error::data_root()
+        .unwrap_or_default()
+        .join("runtime")
+        .join("pretrain")
+        .join("sovits44k")
+        .join(encoder)
+}
+
+/// 一个目录里的 G/D 是否成对；返回 (G 大小, D 大小)。
+fn base_pair(dir: &std::path::Path) -> Option<(u64, u64)> {
     let g = dir.join("G_0.pth");
     let d = dir.join("D_0.pth");
     if !g.is_file() || !d.is_file() {
@@ -520,7 +529,24 @@ pub fn base_model_info(encoder: &str) -> Option<(std::path::PathBuf, u64, u64)> 
     }
     let gb = std::fs::metadata(&g).ok()?.len();
     let db = std::fs::metadata(&d).ok()?.len();
-    Some((dir, gb, db))
+    Some((gb, db))
+}
+
+/// 底座是否可用（G/D 成对）。返回 (目录, G 大小, D 大小)。
+///
+/// 先看用户数据目录（手工放置/旧版下载），再看运行时分发的副本。
+pub fn base_model_info(encoder: &str) -> Option<(std::path::PathBuf, u64, u64)> {
+    find_base_model(&[base_model_dir(encoder), runtime_base_model_dir(encoder)])
+}
+
+/// 按顺序找第一个 G/D 成对的底座目录。
+fn find_base_model(dirs: &[std::path::PathBuf]) -> Option<(std::path::PathBuf, u64, u64)> {
+    for dir in dirs {
+        if let Some((gb, db)) = base_pair(dir) {
+            return Some((dir.clone(), gb, db));
+        }
+    }
+    None
 }
 
 /// 用底座给空目录"种"一个起点；已有 checkpoint 时不动（不能覆盖用户训练进度）。
@@ -1034,7 +1060,10 @@ fn pick_free_port(preferred: u16) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use super::{archive_dir, base_variant_for_project, seed_base_model, train_config_rel};
+    use super::{
+        archive_dir, base_pair, base_variant_for_project, find_base_model, seed_base_model,
+        train_config_rel,
+    };
     use std::path::PathBuf;
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -1157,6 +1186,32 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
         let _ = std::fs::remove_dir_all(&logs);
+    }
+
+    #[test]
+    fn base_pair_requires_both_files() {
+        let dir = temp_dir("pair");
+        assert!(base_pair(&dir).is_none(), "空目录不算底座");
+        std::fs::write(dir.join("G_0.pth"), b"g").unwrap();
+        assert!(base_pair(&dir).is_none(), "只有 G 不算底座");
+        std::fs::write(dir.join("D_0.pth"), b"dd").unwrap();
+        let (g, d) = base_pair(&dir).expect("G/D 成对");
+        assert_eq!((g, d), (1, 2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn falls_back_to_the_runtime_copy_of_the_base_model() {
+        // 用户目录没有、运行时目录有 → 用运行时那份（1.0.7 起底模随运行时安装）
+        let user_dir = temp_dir("user-base");
+        let runtime_dir = temp_dir("runtime-base");
+        write_base(&runtime_dir);
+
+        let found = find_base_model(&[user_dir.clone(), runtime_dir.clone()]).expect("应命中运行时底座");
+        assert_eq!(found.0, runtime_dir);
+
+        let _ = std::fs::remove_dir_all(&user_dir);
+        let _ = std::fs::remove_dir_all(&runtime_dir);
     }
 
     use super::pick_free_port;
