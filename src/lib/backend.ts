@@ -217,6 +217,8 @@ export const backend = {
       "train_base_info",
       { projectId },
     ),
+  /** 自动下载训练底模（约 0.3–0.4 GB）；进度通过 base-model-progress 事件回传 */
+  downloadBaseModel: (projectId: string) => call<void>("download_base_model", { projectId }),
   trainCheckpoints: (projectId: string) =>
     call<CheckpointInfo[]>("train_checkpoints", { projectId }),
   // 聚类/索引要跑几十秒到几分钟，远超默认 15s IPC；这里放宽到 30 分钟

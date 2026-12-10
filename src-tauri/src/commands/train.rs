@@ -549,6 +549,122 @@ fn find_base_model(dirs: &[std::path::PathBuf]) -> Option<(std::path::PathBuf, u
     None
 }
 
+/// 底模发布位置（每个变体的 G_0 / D_0 各一个资产）。
+const BASE_RELEASE: &str = "https://github.com/wisdomWindy/svc-studio/releases/download/pretrain-sovits44k-v1";
+
+/// 变体 → [(资产名, 落地文件名, 期望字节)]。
+fn base_assets(variant: &str) -> Option<[(&'static str, &'static str, u64); 2]> {
+    match variant {
+        "vec768l12" => Some([
+            ("vec768l12__G_0.pth", "G_0.pth", 209_268_661),
+            ("vec768l12__D_0.pth", "D_0.pth", 187_027_770),
+        ]),
+        "vec768l12/vol_emb" => Some([
+            ("vec768l12__vol_emb__G_0.pth", "G_0.pth", 209_270_847),
+            ("vec768l12__vol_emb__D_0.pth", "D_0.pth", 187_027_770),
+        ]),
+        "tiny/vec768l12_vol_emb" => Some([
+            ("tiny__vec768l12_vol_emb__G_0.pth", "G_0.pth", 128_459_314),
+            ("tiny__vec768l12_vol_emb__D_0.pth", "D_0.pth", 187_029_190),
+        ]),
+        _ => None,
+    }
+}
+
+/// 下载当前项目变体所需的底模（约 0.3–0.4 GB），进度用 `base-model-progress` 回传。
+///
+/// 和运行时下载一样走 curl（断点续传 + 重试）；下到 `<数据目录>/pretrain/sovits44k/<变体>/`。
+/// 已存在且大小合格的文件直接跳过，所以「重新点一次」不会重复下载。
+#[tauri::command]
+pub fn download_base_model(
+    app: tauri::AppHandle,
+    state: State<'_, AppPaths>,
+    project_id: String,
+) -> AppResult<()> {
+    use tauri::Emitter;
+
+    let root = project_root(&state, &project_id)?;
+    let variant = base_variant_for_project(&root).to_string();
+    if variant.is_empty() {
+        return Err(Box::new(AppError::new(
+            "SVC-6003",
+            "该编码器没有内置底模",
+            "内置底模只覆盖 vec768l12 家族，将从零训练",
+        )));
+    }
+    let Some(assets) = base_assets(&variant) else {
+        return Err(Box::new(AppError::new(
+            "SVC-6003",
+            "该变体没有发布底模",
+            format!("variant={variant}；可从零训练或手工放置"),
+        )));
+    };
+    let data_root = state.data_root.clone();
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut dir = data_root.join("pretrain").join("sovits44k");
+        for part in variant.split('/') {
+            dir = dir.join(part);
+        }
+        let total: u64 = assets.iter().map(|(_, _, n)| *n).sum();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            let _ = handle.emit(
+                "base-model-progress",
+                serde_json::json!({ "stage": "error", "message": e.to_string() }),
+            );
+            return;
+        }
+        let mut done: u64 = 0;
+        for (asset, file, expect) in assets {
+            let dest = dir.join(file);
+            let existing = dest.metadata().map(|m| m.len()).unwrap_or(0);
+            if existing >= expect * 98 / 100 {
+                done += expect;
+                continue;
+            }
+            let url = format!("{BASE_RELEASE}/{asset}");
+            let target = dest.clone();
+            let worker = std::thread::spawn(move || {
+                crate::commands::runtime_download::curl_once(&url, &target, false)
+            });
+            loop {
+                let got = dest.metadata().map(|m| m.len()).unwrap_or(0);
+                let percent = ((done + got.min(expect)) * 100 / total.max(1)) as u32;
+                let _ = handle.emit(
+                    "base-model-progress",
+                    serde_json::json!({
+                        "stage": "downloading",
+                        "file": file,
+                        "percent": percent,
+                    }),
+                );
+                if worker.is_finished() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            let ok = matches!(worker.join(), Ok(Ok(true)));
+            let size = dest.metadata().map(|m| m.len()).unwrap_or(0);
+            if !ok || size < expect * 95 / 100 {
+                let _ = handle.emit(
+                    "base-model-progress",
+                    serde_json::json!({
+                        "stage": "error",
+                        "message": format!("底模下载失败：{file}（{size} / {expect} 字节）"),
+                    }),
+                );
+                return;
+            }
+            done += expect;
+        }
+        let _ = handle.emit(
+            "base-model-progress",
+            serde_json::json!({ "stage": "done", "percent": 100 }),
+        );
+    });
+    Ok(())
+}
+
 /// 用底座给空目录"种"一个起点；已有 checkpoint 时不动（不能覆盖用户训练进度）。
 pub fn seed_base_model(logs_dir: &Path, base_dir: &Path) -> AppResult<bool> {
     let has_checkpoint = std::fs::read_dir(logs_dir)
@@ -1061,8 +1177,8 @@ fn pick_free_port(preferred: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::{
-        archive_dir, base_pair, base_variant_for_project, find_base_model, seed_base_model,
-        train_config_rel,
+        archive_dir, base_assets, base_pair, base_variant_for_project, find_base_model,
+        seed_base_model, train_config_rel,
     };
     use std::path::PathBuf;
 
@@ -1212,6 +1328,17 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&user_dir);
         let _ = std::fs::remove_dir_all(&runtime_dir);
+    }
+
+    #[test]
+    fn base_assets_cover_published_variants() {
+        let v = base_assets("vec768l12").expect("默认变体");
+        assert_eq!(v[0].1, "G_0.pth");
+        assert_eq!(v[1].1, "D_0.pth");
+        assert!(base_assets("vec768l12/vol_emb").is_some());
+        assert!(base_assets("tiny/vec768l12_vol_emb").is_some());
+        assert!(base_assets("tiny/vec768l12").is_none(), "该变体没有发布底模");
+        assert!(base_assets("").is_none());
     }
 
     use super::pick_free_port;

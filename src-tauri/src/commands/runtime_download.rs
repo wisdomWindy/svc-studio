@@ -68,7 +68,7 @@ fn run_curl(args: &[String]) -> AppResult<std::process::ExitStatus> {
 }
 
 /// 单次 curl：自带重试、连接超时与低速断流保护。
-fn curl_once(url: &str, dest: &Path, resume: bool) -> AppResult<bool> {
+pub(crate) fn curl_once(url: &str, dest: &Path, resume: bool) -> AppResult<bool> {
     let mut args: Vec<String> = vec![
         "-L".into(),
         "--fail".into(),

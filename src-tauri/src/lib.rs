@@ -544,6 +544,7 @@ pub fn run() {
             commands::dataset::dataset_bandwidth,
             commands::models::model_compat,
         commands::train::train_base_info,
+        commands::train::download_base_model,
             commands::dataset::dataset_state,
             commands::dataset::dataset_busy,
             commands::dataset::dataset_import,

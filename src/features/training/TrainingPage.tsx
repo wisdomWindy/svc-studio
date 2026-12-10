@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { PageHeader } from "@/components/PageHeader";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { Button } from "@/components/ui/Button";
@@ -44,8 +45,15 @@ export function TrainingPage() {
     gBytes: number;
     dBytes: number;
   } | null>(null);
+  // 缺底座时自动下载（不再要求手工放文件）；失败给重试
+  const [baseDl, setBaseDl] = useState<{ percent: number } | null>(null);
+  const [baseError, setBaseError] = useState<string | null>(null);
+  const baseAutoTried = useRef(false);
 
   useEffect(() => {
+    baseAutoTried.current = false;
+    setBaseDl(null);
+    setBaseError(null);
     if (!project?.id) {
       setBaseInfo(null);
       return;
@@ -55,6 +63,48 @@ export function TrainingPage() {
       .then(setBaseInfo)
       .catch(() => setBaseInfo(null));
   }, [project?.id]);
+
+  /** 下载当前项目变体的底模；进度走 base-model-progress 事件。 */
+  async function startBaseDownload() {
+    if (!project?.id) return;
+    setBaseError(null);
+    setBaseDl({ percent: 0 });
+    let unlisten: (() => void) | undefined;
+    try {
+      unlisten = await listen<{ stage?: string; percent?: number; message?: string }>(
+        "base-model-progress",
+        (event) => {
+          const p = event.payload;
+          if (p.stage === "done") {
+            setBaseDl(null);
+            unlisten?.();
+            void backend.trainBaseInfo(project.id).then(setBaseInfo).catch(() => undefined);
+          } else if (p.stage === "error") {
+            setBaseDl(null);
+            setBaseError(p.message ?? "底模下载失败");
+            unlisten?.();
+          } else if (typeof p.percent === "number") {
+            setBaseDl({ percent: p.percent });
+          }
+        },
+      );
+      await backend.downloadBaseModel(project.id);
+    } catch (e) {
+      setBaseDl(null);
+      setBaseError(toErrorText(e));
+      unlisten?.();
+    }
+  }
+
+  // 底座缺失就自动下载一次；不阻塞页面，进度显示在「预训练底座」卡片里
+  useEffect(() => {
+    if (!project?.id || !baseInfo || baseInfo.available) return;
+    if (!baseInfo.encoder || baseInfo.encoder === "unsupported") return;
+    if (baseAutoTried.current) return;
+    baseAutoTried.current = true;
+    void startBaseDownload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [baseInfo, project?.id]);
 
   useEffect(() => {
     const tick = () => void backend.gpuBusy().then(setGpuBusy).catch(() => setGpuBusy(false));
@@ -468,11 +518,21 @@ export function TrainingPage() {
                   用不上新底座。
                 </p>
               </>
-            ) : (
-              <p className="mt-1 text-[11px] leading-relaxed text-warn">
-                没有底座时将从零训练：说话素材训不出唱歌能力。默认底座随运行时一起安装；
-              也可手动放进「数据目录\pretrain\sovits44k\vec768l12\」（G_0.pth + D_0.pth）。
+            ) : baseDl ? (
+              <p className="mt-1 text-[11px] leading-relaxed text-accent">
+                正在自动下载底模… {baseDl.percent}%（完成后自动启用，不需要手工放文件）
               </p>
+            ) : (
+              <>
+                <p className="mt-1 text-[11px] leading-relaxed text-warn">
+                  {baseError
+                    ? `底模下载失败：${baseError}`
+                    : "没有底座时将从零训练：说话素材训不出唱歌能力。"}
+                </p>
+                <Button size="sm" className="mt-2" onClick={() => void startBaseDownload()}>
+                  重新下载底模
+                </Button>
+              </>
             )}
           </div>
           <div className="rounded-lg border border-line bg-surface p-3.5">
