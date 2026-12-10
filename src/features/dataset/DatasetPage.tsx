@@ -313,7 +313,7 @@ export function DatasetPage() {
       // 超长素材会被自动切段再分离（原文件移入 _original/），如实告诉用户
       const splitSources = Array.isArray(prepared.splitSources) ? prepared.splitSources.length : 0;
       if (splitSources > 0) quality.push(`${splitSources} 个超长素材已先切段再分离`);
-      if (skippedSources > 0) quality.push(`跳过 ${skippedSources} 个不可用源文件（已移到 _rejected）`);
+      if (skippedSources > 0) quality.push(`体检删除 ${skippedSources} 个不可用源文件`);
       const fallbackSources = Array.isArray(prepared.sourceFallback)
         ? prepared.sourceFallback.length
         : 0;

@@ -1,4 +1,4 @@
-"""分离的两个兜底：干声被判成伴奏时回退原音频；体检不合格不直接删素材。"""
+"""分离的两个兜底：干声被判成伴奏时回退原音频；体检不合格仍按规则删除。"""
 
 from __future__ import annotations
 
@@ -69,7 +69,8 @@ def test_quiet_vocals_fall_back_to_source(monkeypatch) -> None:
         shutil.rmtree(root, ignore_errors=True)
 
 
-def test_rejected_source_is_moved_not_deleted(monkeypatch) -> None:
+def test_rejected_source_is_deleted(monkeypatch) -> None:
+    """体检不合格（静音/削波/时长/解码）的源文件照旧删除，不留副本。"""
     root = _work()
     try:
         _make_dataset(root)
@@ -87,9 +88,8 @@ def test_rejected_source_is_moved_not_deleted(monkeypatch) -> None:
         assert len(result["skipped"]) == 1
         skipped = result["skipped"][0]
         assert skipped["deleted"] is True
-        assert skipped["to"] == "_rejected/spk/a.wav"
-        assert (base / "_rejected" / "spk" / "a.wav").is_file()
         assert not (base / "spk" / "a.wav").exists()
+        assert not (base / "_rejected").exists()
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

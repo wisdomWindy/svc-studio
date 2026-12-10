@@ -335,25 +335,18 @@ def _separate_tree_locked(
                     metrics = source_gate.analyze(sep_src)
                     reason = source_gate.gate_reason(metrics)
                     if reason:
-                        # 不直接删用户素材：挪到 _rejected/ 里留档，确认无用再手工清理
-                        moved_to = None
-                        if drop_rejected:
-                            rejected = base / "_rejected" / spk.name
-                            rejected.mkdir(parents=True, exist_ok=True)
-                            try:
-                                shutil.move(str(src), str(rejected / src.name))
-                                moved_to = f"_rejected/{spk.name}/{src.name}"
-                            except Exception:  # noqa: BLE001
-                                pass
+                        # 体检不合格的源文件照旧删除（用户确认过：这类素材就是要清掉）；
+                        # 只有「分离结果为空」才回退原音频，那是模型误判，不是素材问题。
                         skipped.append(
                             {
                                 "relPath": f"{spk.name}/{src.name}",
                                 "reason": reason,
-                                "deleted": moved_to is not None,
-                                "to": moved_to,
+                                "deleted": drop_rejected,
                                 **{k: v for k, v in metrics.items() if k != "readable"},
                             }
                         )
+                        if drop_rejected:
+                            src.unlink(missing_ok=True)
                         continue
                     result = separate_song(sep_src, Path(tmp), device=device, model=model)
                     vocals = Path(str(result.get("vocals") or ""))
