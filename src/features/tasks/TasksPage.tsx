@@ -162,7 +162,7 @@ export function TasksPage() {
 
       {error && <ErrorNotice error={error} compact />}
 
-      <div className="grid gap-3 lg:grid-cols-[1.2fr_1fr]">
+      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="space-y-2">
           {checked.length > 0 && (
             <div className="flex items-center justify-between rounded-lg border border-line bg-surface px-3 py-1.5 text-[12px]">
