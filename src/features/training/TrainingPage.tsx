@@ -379,21 +379,21 @@ export function TrainingPage() {
             ) : (
               <>
                 <Button
-                  disabled={!!busy || running || gate?.trainable === false}
+                  disabled={!!busy || running || !!baseDl || gate?.trainable === false}
                   onClick={() => void start(true)}
                 >
                   {busy === "smoke" ? "启动中…" : "100 步冒烟"}
                 </Button>
                 <Button
                   variant="primary"
-                  disabled={!!busy}
+                  disabled={!!busy || !!baseDl}
                   onClick={() => void start(false, false, "diffusion")}
                 >
                   {busy === "diffusion" ? "启动中…" : "训练扩散模型"}
                 </Button>
                 <Button
                   variant="primary"
-                  disabled={!!busy}
+                  disabled={!!busy || !!baseDl}
                   onClick={() => void start(false, checkpoints.length > 0)}
                 >
                   {busy === "train"
@@ -403,7 +403,7 @@ export function TrainingPage() {
                       : "开始训练"}
                 </Button>
                 {checkpoints.length > 0 && (
-                  <Button disabled={!!busy || archiveBusy} onClick={() => void archiveAndReset()}>
+                  <Button disabled={!!busy || archiveBusy || !!baseDl} onClick={() => void archiveAndReset()}>
                     {archiveBusy ? "清理中…" : "重新训练"}
                   </Button>
                 )}
