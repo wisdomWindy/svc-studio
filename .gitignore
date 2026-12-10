@@ -77,3 +77,6 @@ docs/
 # 鎻掍欢璇︽儏鏂囨。闇�瑕佸叆搴擄紙docs/ 鍏ㄥ眬蹇界暐浼氳浼わ級
 !plugins/svc-autopilot/docs/
 !plugins/svc-autopilot/docs/**
+
+# 本地 tauri dev 配置（跳过 beforeDevCommand，vite 手动起）
+src-tauri/tauri.dev-local.json

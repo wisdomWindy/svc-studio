@@ -15,7 +15,17 @@ export default defineConfig({
     strictPort: true,
     host: host || false,
     hmr: host ? { protocol: "ws", host, port: 5174 } : undefined,
-    watch: { ignored: ["**/src-tauri/**", "**/vendor/**", "**/runtime/**"] },
+    watch: {
+      ignored: [
+        "**/src-tauri/**",
+        "**/vendor/**",
+        "**/runtime/**",
+        // 编辑器/原子写产生的临时文件：watch 它们会 EBUSY 直接打挂 dev server
+        "**/.package.json.*",
+        "**/*.tmpdir/**",
+        "**/*.tmp",
+      ],
+    },
   },
   build: {
     target: "chrome110",
