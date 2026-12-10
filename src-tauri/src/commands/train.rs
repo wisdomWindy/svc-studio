@@ -532,17 +532,38 @@ fn base_pair(dir: &std::path::Path) -> Option<(u64, u64)> {
     Some((gb, db))
 }
 
-/// 底座是否可用（G/D 成对）。返回 (目录, G 大小, D 大小)。
+/// 底座文件至少要有这么大：下载中断会留下半截文件，不能当成「已就绪」。
+/// 已知变体按发布体积的 95% 判定；未知变体用这个下限兜底。
+const MIN_BASE_BYTES: u64 = 100 * 1024 * 1024;
+
+/// 成对且大小合格：已知变体要求达到发布体积的 95%，未知变体要求两边都 ≥100 MB。
+fn base_ready(dir: &std::path::Path, expected: Option<(u64, u64)>) -> Option<(u64, u64)> {
+    let (gb, db) = base_pair(dir)?;
+    let ok = match expected {
+        Some((eg, ed)) => gb.saturating_mul(100) >= eg.saturating_mul(95) && db.saturating_mul(100) >= ed.saturating_mul(95),
+        None => gb >= MIN_BASE_BYTES && db >= MIN_BASE_BYTES,
+    };
+    ok.then_some((gb, db))
+}
+
+/// 底座是否可用（G/D 成对且大小合格）。返回 (目录, G 大小, D 大小)。
 ///
 /// 先看用户数据目录（手工放置/旧版下载），再看运行时分发的副本。
 pub fn base_model_info(encoder: &str) -> Option<(std::path::PathBuf, u64, u64)> {
-    find_base_model(&[base_model_dir(encoder), runtime_base_model_dir(encoder)])
+    let expected = base_assets(encoder).map(|a| (a[0].2, a[1].2));
+    find_base_model(
+        &[base_model_dir(encoder), runtime_base_model_dir(encoder)],
+        expected,
+    )
 }
 
-/// 按顺序找第一个 G/D 成对的底座目录。
-fn find_base_model(dirs: &[std::path::PathBuf]) -> Option<(std::path::PathBuf, u64, u64)> {
+/// 按顺序找第一个 G/D 成对且大小合格的底座目录。
+fn find_base_model(
+    dirs: &[std::path::PathBuf],
+    expected: Option<(u64, u64)>,
+) -> Option<(std::path::PathBuf, u64, u64)> {
     for dir in dirs {
-        if let Some((gb, db)) = base_pair(dir) {
+        if let Some((gb, db)) = base_ready(dir, expected) {
             return Some((dir.clone(), gb, db));
         }
     }
@@ -624,8 +645,10 @@ pub fn download_base_model(
             }
             let url = format!("{BASE_RELEASE}/{asset}");
             let target = dest.clone();
+            // 之前下了一半就断（换版本/关软件）时续传，已经完整的直接用
+            let resume = existing > 0 && existing < expect;
             let worker = std::thread::spawn(move || {
-                crate::commands::runtime_download::curl_once(&url, &target, false)
+                crate::commands::runtime_download::curl_once(&url, &target, resume)
             });
             loop {
                 let got = dest.metadata().map(|m| m.len()).unwrap_or(0);
@@ -1177,7 +1200,7 @@ fn pick_free_port(preferred: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::{
-        archive_dir, base_assets, base_pair, base_variant_for_project, find_base_model,
+        archive_dir, base_assets, base_pair, base_ready, base_variant_for_project, find_base_model,
         seed_base_model, train_config_rel,
     };
     use std::path::PathBuf;
@@ -1195,6 +1218,17 @@ mod tests {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join("G_0.pth"), b"g").unwrap();
         std::fs::write(dir.join("D_0.pth"), b"d").unwrap();
+    }
+
+    /// 写「大小合格」但内容是空洞的底座文件（set_len 不实际写盘，测试很快）。
+    fn write_base_sized(dir: &std::path::Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        for name in ["G_0.pth", "D_0.pth"] {
+            std::fs::File::create(dir.join(name))
+                .unwrap()
+                .set_len(101 * 1024 * 1024)
+                .unwrap();
+        }
     }
 
     fn write_checkpoint(dir: &std::path::Path, name: &str) {
@@ -1321,13 +1355,30 @@ mod tests {
         // 用户目录没有、运行时目录有 → 用运行时那份（1.0.7 起底模随运行时安装）
         let user_dir = temp_dir("user-base");
         let runtime_dir = temp_dir("runtime-base");
-        write_base(&runtime_dir);
+        write_base_sized(&runtime_dir);
 
-        let found = find_base_model(&[user_dir.clone(), runtime_dir.clone()]).expect("应命中运行时底座");
+        let found = find_base_model(&[user_dir.clone(), runtime_dir.clone()], None).expect("应命中运行时底座");
         assert_eq!(found.0, runtime_dir);
 
         let _ = std::fs::remove_dir_all(&user_dir);
         let _ = std::fs::remove_dir_all(&runtime_dir);
+    }
+
+    #[test]
+    fn half_downloaded_base_is_not_ready() {
+        // 断点续传中断会留下几十 MB 的半截文件：不能当成「已就绪」，否则训练直接报 shape 错误
+        let dir = temp_dir("partial");
+        std::fs::File::create(dir.join("G_0.pth"))
+            .unwrap()
+            .set_len(101 * 1024 * 1024)
+            .unwrap();
+        std::fs::write(dir.join("D_0.pth"), b"d").unwrap();
+        assert!(base_ready(&dir, None).is_none(), "D_0 只有 1 字节，不算就绪");
+        assert!(
+            base_ready(&dir, Some((101 * 1024 * 1024, 187_027_770))).is_none(),
+            "已知变体按发布体积 95% 判定，1 字节的 D 不算就绪"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
