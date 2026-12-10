@@ -7,10 +7,8 @@ import { backend, type BandwidthReport } from "@/lib/backend";
 import { useActiveProject } from "@/lib/store";
 import { formatDuration, statusLabel } from "@/lib/format";
 import {
-  datasetStateText,
   gateHeadline,
   prepareButtonLabel,
-  showDatasetState,
   type DatasetState,
 } from "@/lib/datasetState";
 import { DatasetDropZone } from "./DatasetDropZone";
@@ -449,7 +447,6 @@ export function DatasetPage() {
     <>
       <PageHeader
         title="数据集"
-        description="结构校验 → QC 七项 → 切片 → 统一 44.1k 单声道。阻断项清零才能进入预处理。"
         actions={
           <div className="flex gap-2">
             <Button disabled={!!busy || !!busyOp} onClick={() => void run("scan", () => backend.datasetScan(project.id), setScan)}>
@@ -549,13 +546,6 @@ export function DatasetPage() {
           数据集正在执行「{busyOp}」——期间不允许质检、切片、分离等操作（避免读到写了一半的文件）。
           处理结束后会自动刷新并跑质检；现在点「开始处理数据集」不会重复启动。
         </div>
-      )}
-
-      {/* 处理状态：仅在"已处理过"之后显示；未处理时不占位，避免噪音提示 */}
-      {showDatasetState(prepared) && (
-        <p className="mt-2 text-[11px] text-muted" data-testid="dataset-state">
-          {datasetStateText(prepared)}
-        </p>
       )}
 
       <div className="grid gap-3 lg:grid-cols-[1.55fr_1fr]">

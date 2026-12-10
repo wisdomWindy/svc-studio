@@ -91,10 +91,6 @@ export function DatasetDropZone({
       onDragOver={(e) => e.preventDefault()}
     >
       <div className="text-[13px] font-medium">把音频拖到这里，或从资源管理器选择</div>
-      <p className="mt-1 text-[11px] leading-relaxed text-muted">
-        会复制到项目的 <code className="rounded bg-raised px-1">dataset_raw/&lt;说话人&gt;/</code>，原文件不动。
-        支持 wav / flac / mp3 / m4a / ogg 等。
-      </p>
       <div className="mt-3 flex items-center justify-center gap-2">
         <button
           type="button"
