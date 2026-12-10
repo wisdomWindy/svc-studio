@@ -37,3 +37,26 @@ def test_keeps_only_final_clips_and_cleans_internal_dirs() -> None:
         assert result["keptCount"] == 1
     finally:
         shutil.rmtree(root.parent, ignore_errors=True)
+
+
+def test_keeps_everything_when_no_final_clip() -> None:
+    """一个合格切片都没有时必须保留现场：绝不能把原始文件删光。"""
+    root = _dir()
+    try:
+        spk = root / "spk"
+        spk.mkdir()
+        write_wav(spk / "too_long.wav", np.zeros(44100 * 20, dtype=np.float32), 44100, 1)
+        (spk / "raw.mp3").write_bytes(b"ID3")
+        internal = root / "_original" / "spk"
+        internal.mkdir(parents=True)
+        (internal / "raw.mp3").write_bytes(b"ID3")
+
+        result = finalize_tree(str(root))
+
+        assert result["keptCount"] == 0
+        assert result["removed"] == []
+        assert (spk / "too_long.wav").is_file()
+        assert (spk / "raw.mp3").is_file()
+        assert (internal / "raw.mp3").is_file()
+    finally:
+        shutil.rmtree(root.parent, ignore_errors=True)

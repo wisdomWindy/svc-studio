@@ -1123,6 +1123,11 @@ async fn run_prepare(
         "separatedSeconds": sep_report.get("seconds").cloned().unwrap_or(serde_json::Value::Null),
         // 分离前体检跳过的源文件（解码失败/削波/长静音/时长异常），带原因
         "skippedSources": sep_report.get("skipped").cloned().unwrap_or(serde_json::Value::Null),
+        // 分离器把干声判成伴奏时的回退记录（直接用原音频当干声，不丢素材）
+        "sourceFallback": sep_report
+            .get("sourceFallback")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null),
         "converted": converted.get("converted").cloned().unwrap_or(serde_json::Value::Null),
         "skipped": converted.get("skipped").cloned().unwrap_or(serde_json::Value::Null),
         "sliced": sliced.get("sliced").cloned().unwrap_or(serde_json::Value::Null),

@@ -313,7 +313,15 @@ export function DatasetPage() {
       // 超长素材会被自动切段再分离（原文件移入 _original/），如实告诉用户
       const splitSources = Array.isArray(prepared.splitSources) ? prepared.splitSources.length : 0;
       if (splitSources > 0) quality.push(`${splitSources} 个超长素材已先切段再分离`);
-      if (skippedSources > 0) quality.push(`体检删除 ${skippedSources} 个不可用源文件`);
+      if (skippedSources > 0) quality.push(`跳过 ${skippedSources} 个不可用源文件（已移到 _rejected）`);
+      const fallbackSources = Array.isArray(prepared.sourceFallback)
+        ? prepared.sourceFallback.length
+        : 0;
+      if (fallbackSources > 0) {
+        quality.push(
+          `${fallbackSources} 个文件分离结果为空，已直接用原音频当干声（建议关掉「自动分离人声」）`,
+        );
+      }
       if (refinedRejected > 0) quality.push(`精修删除 ${refinedRejected} 个不合格切片`);
       const sepQuality = (prepared.separationQuality ?? {}) as Record<string, number | null>;
       if (typeof sepQuality.medianBleed === "number") {
@@ -382,9 +390,20 @@ export function DatasetPage() {
       const prepared = await waitForPrepare(project.id);
       const separated = Array.isArray(prepared.separated) ? prepared.separated.length : 0;
       const sliced = Array.isArray(prepared.sliced) ? prepared.sliced.length : 0;
+      const keptCount = typeof prepared.keptCount === "number" ? prepared.keptCount : 0;
+      const fallbackSources = Array.isArray(prepared.sourceFallback)
+        ? prepared.sourceFallback.length
+        : 0;
+      const fallbackNote =
+        fallbackSources > 0
+          ? `；${fallbackSources} 个文件分离结果为空，已直接用原音频当干声（下次可关掉「自动分离人声」）`
+          : "";
       setImportNote(
-        `处理完成：已分离 ${separated} 个、切片 ${sliced} 个，最终保留 ${prepared.keptCount ?? 0} 段；` +
-          "下一步去「预处理」提取特征",
+        keptCount === 0
+          ? "处理结束但没有合格切片：原始文件与中间产物已保留，未删除；请看上方门禁结论" + fallbackNote
+          : `处理完成：已分离 ${separated} 个、切片 ${sliced} 个，最终保留 ${keptCount} 段；` +
+              "下一步去「预处理」提取特征" +
+              fallbackNote,
       );
       setScan(await backend.datasetScan(project.id));
       setQc(await runQc(project.id));

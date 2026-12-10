@@ -271,6 +271,8 @@ def _separate_tree_locked(
     failed: List[Dict[str, str]] = []
     # 分离前体检：明显不可用的源文件直接跳过（省一次 GPU），并如实记录原因
     skipped: List[Dict[str, Any]] = []
+    # 分离器把整段判成伴奏时（TTS 干声/清唱常见），回退「原音频即干声」
+    fallback: List[Dict[str, Any]] = []
     backup_root = base / "_original"
     engines: Dict[str, int] = {}
 
@@ -333,16 +335,25 @@ def _separate_tree_locked(
                     metrics = source_gate.analyze(sep_src)
                     reason = source_gate.gate_reason(metrics)
                     if reason:
+                        # 不直接删用户素材：挪到 _rejected/ 里留档，确认无用再手工清理
+                        moved_to = None
+                        if drop_rejected:
+                            rejected = base / "_rejected" / spk.name
+                            rejected.mkdir(parents=True, exist_ok=True)
+                            try:
+                                shutil.move(str(src), str(rejected / src.name))
+                                moved_to = f"_rejected/{spk.name}/{src.name}"
+                            except Exception:  # noqa: BLE001
+                                pass
                         skipped.append(
                             {
                                 "relPath": f"{spk.name}/{src.name}",
                                 "reason": reason,
-                                "deleted": drop_rejected,
+                                "deleted": moved_to is not None,
+                                "to": moved_to,
                                 **{k: v for k, v in metrics.items() if k != "readable"},
                             }
                         )
-                        if drop_rejected:
-                            src.unlink(missing_ok=True)
                         continue
                     result = separate_song(sep_src, Path(tmp), device=device, model=model)
                     vocals = Path(str(result.get("vocals") or ""))
@@ -351,22 +362,28 @@ def _separate_tree_locked(
                     _ensure_pcm16(vocals)
                     quiet = source_gate.vocal_too_quiet(vocals)
                     if quiet is not None:
-                        skipped.append(
+                        # 分离器把整段判成伴奏（TTS 干声、清唱很常见），导出的“干声”是静音。
+                        # 这时直接用原音频当干声：不丢素材，也不阻断后面的切片/质检。
+                        shutil.copyfile(sep_src, dest)
+                        _ensure_pcm16(dest)
+                        quality = {}
+                        engine = "source-fallback"
+                        fallback.append(
                             {
                                 "relPath": f"{spk.name}/{src.name}",
-                                "reason": f"分离后干声几乎为空（{quiet:.1f} dBFS）",
-                                "deleted": drop_rejected,
+                                "vocalRmsDbfs": round(quiet, 1),
                             }
                         )
-                        if drop_rejected:
-                            src.unlink(missing_ok=True)
-                        continue
-                    # P1：分离质量指标（只报告，不参与删除）
-                    quality = quality_metrics.measure(
-                        vocals, Path(str(result.get("accompaniment") or "")) if result.get("accompaniment") else None
-                    )
-                    shutil.copyfile(vocals, dest)
-                    engine = str(result.get("engine") or "unknown")
+                    else:
+                        # P1：分离质量指标（只报告，不参与删除）
+                        quality = quality_metrics.measure(
+                            vocals,
+                            Path(str(result.get("accompaniment") or ""))
+                            if result.get("accompaniment")
+                            else None,
+                        )
+                        shutil.copyfile(vocals, dest)
+                        engine = str(result.get("engine") or "unknown")
                     engines[engine] = engines.get(engine, 0) + 1
                 backup_dir = backup_root / spk.name
                 backup_dir.mkdir(parents=True, exist_ok=True)
@@ -381,6 +398,7 @@ def _separate_tree_locked(
                         "output": f"{spk.name}/{dest.name}",
                         "engine": engine,
                         "quality": quality,
+                        "fallback": engine == "source-fallback",
                     }
                 )
             except Exception as exc:  # noqa: BLE001
@@ -403,6 +421,7 @@ def _separate_tree_locked(
         # 分离质量汇总：只报告，不参与删除（阈值待标定后由使用方决定）
         "quality": quality_metrics.summarize([s.get("quality") or {} for s in separated]),
         "skipped": skipped,
+        "sourceFallback": fallback,
         "failed": failed,
         # 超长素材被切段处理的记录（原文件已移入 _original/）
         "splitSources": split_reports,
