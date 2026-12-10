@@ -87,17 +87,23 @@ def data_root() -> Optional[Path]:
 
 
 def model_roots() -> List[Path]:
-    """清洗模型的搜索根：数据目录优先（可写、按需下载），再是随安装包分发的。"""
+    """清洗模型的搜索根。
+
+    模型随运行时安装（`<数据目录>/runtime/uvr5_models`，由 build-runtime.ps1 打进运行时包），
+    所以运行时目录排在第一；`<数据目录>/uvr5_models` 与 `upstream/uvr5_models` 保留，
+    兼容 1.0.1 及更早版本按需下载/手工放置的模型。
+    """
     roots: List[Path] = []
     data = data_root()
     if data is not None:
+        roots.append(data / "runtime" / "uvr5_models")
         roots.append(data / "uvr5_models")
     roots.append(upstream_dir() / "uvr5_models")
     return roots
 
 
 def find_model(name: str) -> Optional[Path]:
-    """在数据目录 / upstream 的 uvr5_models（含子目录）里找模型文件。"""
+    """在运行时 / 数据目录 / upstream 的 uvr5_models（含子目录）里找模型文件。"""
     for base in model_roots():
         for ext in (".pth", ".ckpt", ".onnx"):
             direct = base / f"{name}{ext}"
@@ -113,95 +119,21 @@ def find_model(name: str) -> Optional[Path]:
     return None
 
 
-# 清洗模型不再随安装包分发（那样 Windows 安装包会超过 NSIS 的 2GB 上限，
-# 实测 makensis 报 "Internal compiler error #12345: error mmapping datablock"）。
-# 首次使用时按需下载到 <数据目录>/uvr5_models/，之后离线可用。
-MODEL_DOWNLOADS: Dict[str, List[str]] = {
-    "UVR-DeEcho-DeReverb": [
-        "https://hf-mirror.com/lorneluo/uvr5/resolve/main/models/VR_Models/UVR-DeEcho-DeReverb.pth",
-        "https://huggingface.co/lorneluo/uvr5/resolve/main/models/VR_Models/UVR-DeEcho-DeReverb.pth",
-    ],
-    "6_HP-Karaoke-UVR": [
-        "https://hf-mirror.com/jaman21/uvr/resolve/main/vr/6_HP-Karaoke-UVR.pth",
-        "https://huggingface.co/jaman21/uvr/resolve/main/vr/6_HP-Karaoke-UVR.pth",
-    ],
-    "UVR-DeNoise": [
-        "https://hf-mirror.com/jaman21/uvr/resolve/main/vr/UVR-DeNoise.pth",
-        "https://huggingface.co/jaman21/uvr/resolve/main/vr/UVR-DeNoise.pth",
-    ],
-}
-
-# 低于这个大小说明下载被截断（真模型：DeEcho 213MB / Karaoke 121MB / DeNoise 121MB）
-MODEL_MIN_BYTES = 100 * 1024 * 1024
-
-
-def _download(url: str, dest: Path, min_bytes: int, on_bytes=None) -> None:
-    """下载到 .part 再原子改名；大小不足视为失败。"""
-    import urllib.request
-
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    part = dest.with_suffix(dest.suffix + ".part")
-    with urllib.request.urlopen(url, timeout=120) as resp, part.open("wb") as fh:
-        total = int(resp.headers.get("Content-Length") or 0)
-        received = 0
-        while True:
-            chunk = resp.read(1024 * 256)
-            if not chunk:
-                break
-            fh.write(chunk)
-            received += len(chunk)
-            if on_bytes is not None:
-                on_bytes(received, total)
-    size = part.stat().st_size
-    if size < min_bytes:
-        part.unlink(missing_ok=True)
-        raise RuntimeError(f"下载不完整：{dest.name} 只有 {size // 1024 // 1024} MB")
-    part.replace(dest)
-
-
 def ensure_models(steps: List[str], on_event=None) -> Dict[str, Any]:
-    """确保这些步骤需要的模型在本地；缺就下载。返回 {downloaded: [...], skipped: [...]}"""
-    downloaded: List[str] = []
-    missing: List[str] = []
-    for step in steps:
-        model = STEP_MODELS.get(step)
-        if model is None:
-            continue
-        if find_model(model) is not None:
-            continue
-        missing.append(model)
-    for model in missing:
-        urls = MODEL_DOWNLOADS.get(model)
-        if not urls:
-            raise RuntimeError(f"没有 {model} 的下载地址")
-        target = (data_root() or upstream_dir()) / "uvr5_models" / f"{model}.pth"
-        if on_event is not None:
-            on_event("download-start", {"model": model, "target": str(target)})
-        last_error: Optional[Exception] = None
-        for url in urls:
-            try:
-                _download(
-                    url,
-                    target,
-                    MODEL_MIN_BYTES,
-                    on_bytes=(
-                        None
-                        if on_event is None
-                        else lambda got, total, m=model: on_event(
-                            "download-progress", {"model": m, "received": got, "total": total}
-                        )
-                    ),
-                )
-                downloaded.append(model)
-                last_error = None
-                break
-            except Exception as exc:  # noqa: BLE001
-                last_error = exc
-                continue
-        if last_error is not None:
-            raise RuntimeError(f"下载 {model} 失败：{last_error}")
-    return {"downloaded": downloaded, "skipped": [m for m in (STEP_MODELS[s] for s in steps) if m not in downloaded]}
+    """确认这些清洗步骤需要的模型已随运行时安装到位。
 
+    不再联网下载：模型和运行时一起分发（安装包本身保持瘦包，避开 NSIS 2GB 上限）。
+    缺失时报可操作的错误，而不是在数据集页面静默拉 455MB。
+    """
+    missing = [STEP_MODELS[s] for s in steps if s in STEP_MODELS and find_model(STEP_MODELS[s]) is None]
+    if missing:
+        searched = "、".join(str(r) for r in model_roots())
+        raise RuntimeError(
+            f"清洗模型缺失：{'、'.join(missing)}。它们应随运行时一起安装"
+            f"（已查找：{searched}）。请在「设置 → 运行时」重新下载运行时，"
+            "或安装 1.0.2 及以上的完整安装包。"
+        )
+    return {"verified": [STEP_MODELS[s] for s in steps if s in STEP_MODELS], "missing": []}
 
 
 def _apply_librosa_compat() -> None:
@@ -472,7 +404,7 @@ def clean_tree(
     if not targets:
         return report
 
-    # 模型不再随安装包分发（NSIS 2GB 上限），首次使用前先确保下载到位
+    # 模型随运行时安装：先确认到位，缺了就整体报错，不逐文件猜
     try:
         ensured = ensure_models(chosen)
         report["models"] = ensured
@@ -480,7 +412,7 @@ def clean_tree(
         report["failed"] = [
             {"relPath": str(p.relative_to(base)), "error": f"清洗模型不可用：{exc}"} for p in targets
         ]
-        report["models"] = {"downloaded": [], "error": str(exc)}
+        report["models"] = {"verified": [], "error": str(exc)}
         return report
 
     total = len(targets)

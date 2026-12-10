@@ -663,46 +663,25 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         result = finalize_tree(args.root, on_progress=progress("finalize"))
     elif args.action == "ensure-models":
-        # 只下载清洗模型（供安装面板显示进度），不处理音频
+        # 只校验清洗模型是否随运行时安装到位（不再联网下载），不处理音频
         from .uvr_clean import ensure_models, parse_steps
 
         try:
             steps = parse_steps(args.steps)
-        except ValueError as exc:
+            result = ensure_models(steps)
+        except (ValueError, RuntimeError) as exc:
             rpc.emit(
                 "error",
                 code="SVC-3003",
-                message="清洗步骤配置有误",
+                message="清洗模型未就绪",
                 cause=str(exc),
                 retriable=False,
             )
             return 1
 
-        def on_event(kind: str, payload: dict) -> None:
-            if kind == "download-start":
-                rpc.emit(
-                    "progress",
-                    stage="clean-download",
-                    step=0,
-                    total=0,
-                    model=payload.get("model"),
-                )
-            elif kind == "download-progress":
-                got = int(payload.get("received") or 0)
-                total = int(payload.get("total") or 0)
-                rpc.emit(
-                    "progress",
-                    stage="clean-download",
-                    # 按 MB 上报，界面上就是「已下载 210/455」
-                    step=got // (1024 * 1024),
-                    total=total // (1024 * 1024),
-                    model=payload.get("model"),
-                )
-
-        result = ensure_models(steps, on_event=on_event)
         if events:
             rpc.emit("result", data={"schema": "svcstudio.dataset.ensure-models/1", **result})
-            return 0
+        return 0
     elif args.action == "clean":
         from .uvr_clean import clean_tree, parse_steps
 

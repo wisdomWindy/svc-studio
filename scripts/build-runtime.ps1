@@ -243,6 +243,53 @@ $dstWorker = Join-Path $out "worker"
 New-Item -ItemType Directory -Force -Path $dstWorker | Out-Null
 Copy-Item -Recurse -Force "worker\*" $dstWorker
 
+# 清洗模型（UVR VR 架构）随运行时分发：首次启动下载运行时就把模型带到本地，
+# 数据集页面不再按需下载 455MB。放 <runtime>/uvr5_models，worker 的 model_roots 会先查这里。
+Write-Host "==> 预置清洗模型（去混响 / 去和声 / 降噪，约 455 MB）"
+$uvrDir = Join-Path $out "uvr5_models"
+New-Item -ItemType Directory -Force -Path $uvrDir | Out-Null
+$uvrModels = @(
+  @{
+    name = "UVR-DeEcho-DeReverb.pth"
+    minMb = 180
+    urls = @(
+      "https://hf-mirror.com/lorneluo/uvr5/resolve/main/models/VR_Models/UVR-DeEcho-DeReverb.pth",
+      "https://huggingface.co/lorneluo/uvr5/resolve/main/models/VR_Models/UVR-DeEcho-DeReverb.pth"
+    )
+  },
+  @{
+    name = "6_HP-Karaoke-UVR.pth"
+    minMb = 100
+    urls = @(
+      "https://hf-mirror.com/jaman21/uvr/resolve/main/vr/6_HP-Karaoke-UVR.pth",
+      "https://huggingface.co/jaman21/uvr/resolve/main/vr/6_HP-Karaoke-UVR.pth"
+    )
+  },
+  @{
+    name = "UVR-DeNoise.pth"
+    minMb = 100
+    urls = @(
+      "https://hf-mirror.com/jaman21/uvr/resolve/main/vr/UVR-DeNoise.pth",
+      "https://huggingface.co/jaman21/uvr/resolve/main/vr/UVR-DeNoise.pth"
+    )
+  }
+)
+foreach ($model in $uvrModels) {
+  $dest = Join-Path $uvrDir $model.name
+  $minBytes = $model.minMb * 1MB
+  if ((Test-Path $dest) -and ((Get-Item $dest).Length -ge $minBytes)) {
+    Write-Host ("    {0} 已存在（{1} MB）" -f $model.name, [math]::Round((Get-Item $dest).Length / 1MB, 1))
+    continue
+  }
+  $ok = $false
+  foreach ($url in $model.urls) {
+    & curl.exe -L --fail --retry 3 --retry-delay 3 -C - -o $dest $url
+    if ((Test-Path $dest) -and ((Get-Item $dest).Length -ge $minBytes)) { $ok = $true; break }
+  }
+  if (-not $ok) { throw ("清洗模型下载失败：{0}" -f $model.name) }
+  Write-Host ("    {0}：{1} MB" -f $model.name, [math]::Round((Get-Item $dest).Length / 1MB, 1))
+}
+
 Write-Host "==> 自检"
 & $python -c "import torch, sys; print('python', sys.version.split()[0], 'torch', torch.__version__, 'cuda', torch.cuda.is_available()); from fairseq import checkpoint_utils; print('fairseq ok')"
 if ($LASTEXITCODE -ne 0) { throw "GPU 运行时自检失败" }

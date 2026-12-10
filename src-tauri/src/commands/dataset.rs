@@ -692,12 +692,14 @@ const CLEAN_MODELS: &[(&str, &str)] = &[
     ("denoise", "UVR-DeNoise"),
 ];
 
-/// 哪些清洗步骤的模型在磁盘上（`<数据目录>/uvr5_models` 优先，其次随安装包分发的）。
-/// 模型不再随安装包分发（NSIS 2GB 上限），首次使用时由 worker 下载；
-/// 所以这里「已安装」的判断必须同时看数据目录，否则会误跳过清洗。
+/// 哪些清洗步骤的模型在磁盘上。
+///
+/// 模型随运行时安装（`<数据目录>/runtime/uvr5_models`）；`<数据目录>/uvr5_models`
+/// 与 `upstream/uvr5_models` 保留，兼容旧版本按需下载或手工放置的模型。
 fn available_clean_steps() -> Vec<String> {
     let mut roots: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(data) = crate::error::data_root() {
+        roots.push(data.join("runtime").join("uvr5_models"));
         roots.push(data.join("uvr5_models"));
     }
     roots.push(crate::core::runtime::resolve_upstream_dir().join("uvr5_models"));
@@ -746,74 +748,6 @@ pub fn dataset_clean_models_status(steps: Option<String>) -> AppResult<serde_jso
 }
 
 /// 下载清洗模型（约 455 MB）：流式进度 + 结束事件，界面用 AutoSetupPanel 展示。
-#[tauri::command]
-pub fn dataset_clean_models(
-    app: tauri::AppHandle,
-    state: State<'_, AppPaths>,
-    project_id: String,
-    steps: Option<String>,
-) -> AppResult<()> {
-    use tauri::Emitter;
-
-    let handle = app.clone();
-    let steps = steps.unwrap_or_else(|| "dereverb,deharmony".to_string());
-    let python = crate::commands::settings::python_for_state(&state)?;
-    // 与数据集处理共用同一把锁：下载模型时不应该同时跑分离/切片
-    let guard = state
-        .dataset_lock
-        .clone()
-        .acquire(&project_id, "下载清洗模型")?;
-    let root = project_root(&state, &project_id)?;
-
-    tauri::async_runtime::spawn(async move {
-        let _guard = guard;
-        let dir = dataset_raw(&root);
-        let root_arg = dir.to_string_lossy().to_string();
-        let result = run_streaming(
-            &python,
-            &[
-                "dataset",
-                "ensure-models",
-                "--root",
-                &root_arg,
-                "--steps",
-                &steps,
-            ],
-            &handle,
-            "clean-download",
-            "已下载",
-        )
-        .await;
-        match result {
-            Ok(value) => {
-                handle
-                    .emit(
-                        "dataset-progress",
-                        serde_json::json!({
-                            "stage": "clean-download-done",
-                            "result": value,
-                        }),
-                    )
-                    .ok();
-            }
-            Err(e) => {
-                handle
-                    .emit(
-                        "dataset-progress",
-                        serde_json::json!({
-                            "stage": "clean-download-error",
-                            "code": e.code,
-                            "message": e.message,
-                            "cause": e.cause,
-                        }),
-                    )
-                    .ok();
-            }
-        }
-    });
-    Ok(())
-}
-
 fn write_dataset_state(root: &Path, result: &serde_json::Value, separate: bool) {
     let payload = serde_json::json!({
         "schema": "svcstudio.dataset.state/1",

@@ -128,11 +128,27 @@ def test_find_model_resolves_from_upstream(monkeypatch) -> None:
     shutil.rmtree(up, ignore_errors=True)
 
 
-# ---------- 按需下载（模型不再随安装包分发）----------
+# ---------- 模型随运行时安装（不再按需下载）----------
+
+
+def test_find_model_reads_runtime_models_first(monkeypatch) -> None:
+    """运行时目录里的模型优先：1.0.2 起模型随运行时安装到 <数据目录>/runtime/uvr5_models。"""
+    data = Path(tempfile.mkdtemp(prefix="uvr-data-"))
+    up = Path(tempfile.mkdtemp(prefix="uvr-up-"))
+    try:
+        (data / "runtime" / "uvr5_models").mkdir(parents=True)
+        model = data / "runtime" / "uvr5_models" / "UVR-DeNoise.pth"
+        model.write_bytes(b"x")
+        monkeypatch.setenv("SVCSTUDIO_DATA_ROOT", str(data))
+        monkeypatch.setenv("SVCSTUDIO_UPSTREAM_DIR", str(up))
+        assert uvr_clean.find_model("UVR-DeNoise") == model
+    finally:
+        shutil.rmtree(data, ignore_errors=True)
+        shutil.rmtree(up, ignore_errors=True)
 
 
 def test_find_model_prefers_data_root(monkeypatch) -> None:
-    """数据目录里的模型优先（按需下载落在这里，安装目录通常不可写）。"""
+    """兼容旧版本：<数据目录>/uvr5_models 里按需下载过的模型仍然能找到。"""
     data = Path(tempfile.mkdtemp(prefix="uvr-data-"))
     up = Path(tempfile.mkdtemp(prefix="uvr-up-"))
     try:
@@ -147,50 +163,18 @@ def test_find_model_prefers_data_root(monkeypatch) -> None:
         shutil.rmtree(up, ignore_errors=True)
 
 
-def test_ensure_models_skips_when_present(monkeypatch) -> None:
-    calls: list[str] = []
+def test_ensure_models_accepts_installed_models(monkeypatch) -> None:
     monkeypatch.setattr(uvr_clean, "find_model", lambda name: Path("x.pth"))
-    monkeypatch.setattr(uvr_clean, "_download", lambda *a, **k: calls.append("dl"))
-    out = uvr_clean.ensure_models(["dereverb"])
-    assert calls == [], "已有模型不应再下载"
-    assert out["downloaded"] == []
+    out = uvr_clean.ensure_models(["dereverb", "deharmony"])
+    assert out["verified"] == ["UVR-DeEcho-DeReverb", "6_HP-Karaoke-UVR"]
+    assert out["missing"] == []
 
 
-def test_ensure_models_downloads_missing(monkeypatch) -> None:
-    data = Path(tempfile.mkdtemp(prefix="uvr-data-"))
-    try:
-        monkeypatch.setenv("SVCSTUDIO_DATA_ROOT", str(data))
-        monkeypatch.setattr(uvr_clean, "find_model", lambda name: None)
-        seen: list[Path] = []
-
-        def fake_download(url: str, dest: Path, min_bytes: int, on_bytes=None) -> None:
-            seen.append(dest)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(b"model")
-
-        monkeypatch.setattr(uvr_clean, "_download", fake_download)
-        out = uvr_clean.ensure_models(["dereverb", "deharmony"])
-        assert out["downloaded"] == ["UVR-DeEcho-DeReverb", "6_HP-Karaoke-UVR"]
-        assert all(p.parent.name == "uvr5_models" for p in seen)
-        assert str(data) in str(seen[0]), "应下载到数据目录"
-    finally:
-        shutil.rmtree(data, ignore_errors=True)
-
-
-def test_ensure_models_raises_when_all_urls_fail(monkeypatch) -> None:
-    data = Path(tempfile.mkdtemp(prefix="uvr-data-"))
-    try:
-        monkeypatch.setenv("SVCSTUDIO_DATA_ROOT", str(data))
-        monkeypatch.setattr(uvr_clean, "find_model", lambda name: None)
-
-        def boom(*_a, **_k):
-            raise RuntimeError("网络不可用")
-
-        monkeypatch.setattr(uvr_clean, "_download", boom)
-        with pytest.raises(RuntimeError, match="下载 .* 失败"):
-            uvr_clean.ensure_models(["dereverb"])
-    finally:
-        shutil.rmtree(data, ignore_errors=True)
+def test_ensure_models_refuses_to_download_when_missing(monkeypatch) -> None:
+    """缺模型时报可操作错误，不在数据集页面联网拉 455MB。"""
+    monkeypatch.setattr(uvr_clean, "find_model", lambda name: None)
+    with pytest.raises(RuntimeError, match="随运行时"):
+        uvr_clean.ensure_models(["dereverb"])
 
 
 def test_clean_tree_reports_model_download_failure(monkeypatch, dataset_dir: Path) -> None:

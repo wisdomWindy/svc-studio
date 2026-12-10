@@ -14,8 +14,6 @@ import {
   type DatasetState,
 } from "@/lib/datasetState";
 import { DatasetDropZone } from "./DatasetDropZone";
-import { AutoSetupPanel } from "@/components/AutoSetupPanel";
-import { deriveCleanPercent, deriveCleanSteps, type CleanProgress } from "@/lib/cleanModels";
 import { toErrorText } from "@/lib/errors";
 
 interface QcMetrics {
@@ -45,15 +43,13 @@ export function DatasetPage() {
   const [separateVocals, setSeparateVocals] = useState(true);
   // 清洗步骤：默认去混响 + 去和声（降噪实测会拉低 OVRL，默认关）
   const [cleanSteps, setCleanSteps] = useState<string[]>(["dereverb", "deharmony"]);
-  // 清洗模型按需下载（不再随安装包分发）：状态 + 进度 + 错误
+  // 清洗模型随运行时安装：这里只查是否就位，缺了给可操作提示（不再按需下载）
   const [cleanStatus, setCleanStatus] = useState<{
     requested: string[];
     installed: string[];
     missing: string[];
   } | null>(null);
-  const [cleanDl, setCleanDl] = useState<CleanProgress | null>(null);
-  const [cleanDlBusy, setCleanDlBusy] = useState(false);
-  const [cleanDlError, setCleanDlError] = useState<string | null>(null);
+  const [cleanModelsError, setCleanModelsError] = useState<string | null>(null);
   const toggleClean = (step: string, on: boolean) =>
     setCleanSteps((prev) =>
       on ? [...new Set([...prev, step])] : prev.filter((s) => s !== step),
@@ -228,70 +224,26 @@ export function DatasetPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project?.id, cleanSteps.join(",")]);
 
-  /** 确保清洗模型已就位；缺就下载并展示 AutoSetupPanel 进度。返回是否可用。 */
+  /** 清洗模型随运行时安装：只确认是否就位，缺了给出可操作提示，不在本页下载。 */
   async function ensureCleanModels(): Promise<boolean> {
     const steps = cleanSteps.join(",");
     if (!project?.id || !steps) return true;
+    setCleanModelsError(null);
     let status = cleanStatus;
     try {
       status = await backend.datasetCleanModelsStatus(steps);
       setCleanStatus(status);
     } catch {
-      /* 查询失败就当没有模型，下面会尝试下载并给出错误 */
+      // 查不到状态就别拦着：worker 会在清洗时给出准确原因
+      return true;
     }
     if (!status || status.missing.length === 0) return true;
 
-    setCleanDlBusy(true);
-    setCleanDlError(null);
-    setCleanDl({ step: 0, total: 0 });
-    const ok = await new Promise<boolean>((resolve) => {
-      let unlisten: (() => void) | undefined;
-      let settled = false;
-      const finish = (value: boolean) => {
-        if (settled) return;
-        settled = true;
-        unlisten?.();
-        resolve(value);
-      };
-      void listen<{
-        stage: string;
-        step?: number;
-        total?: number;
-        model?: string;
-        code?: string;
-        message?: string;
-        cause?: string;
-      }>("dataset-progress", (event) => {
-        const p = event.payload;
-        if (p.stage === "clean-download") {
-          setCleanDl({ step: p.step ?? 0, total: p.total ?? 0, model: p.model });
-        } else if (p.stage === "clean-download-done") {
-          setCleanDl(null);
-          void backend
-            .datasetCleanModelsStatus(steps)
-            .then(setCleanStatus)
-            .catch(() => undefined);
-          finish(true);
-        } else if (p.stage === "clean-download-error") {
-          setCleanDl(null);
-          setCleanDlError(
-            `[${p.code ?? "SVC-3001"}] ${p.message ?? "清洗模型下载失败"}${
-              p.cause ? `：${p.cause}` : ""
-            }`,
-          );
-          finish(false);
-        }
-      }).then((fn) => {
-        unlisten = fn;
-      });
-      void backend.datasetCleanModels(project.id, steps).catch((e) => {
-        setCleanDl(null);
-        setCleanDlError(toErrorText(e));
-        finish(false);
-      });
-    });
-    setCleanDlBusy(false);
-    return ok;
+    setCleanModelsError(
+      `清洗模型未随运行时安装（缺少 ${status.missing.join("、")}）。` +
+        "请到「设置 → 运行时」重新下载运行时，或安装 1.0.2 及以上的完整安装包。",
+    );
+    return false;
   }
 
   // 启动后台准备任务并等待 dataset-progress 事件返回结果
@@ -343,9 +295,9 @@ export function DatasetPage() {
       setImportNote(parts.join("，"));
       // 导入后自动：分离 → 转码 → 切片 → 统一响度 → 扫描 → QC
       // dataset_prepare 是后台任务（分离要几分钟），结果通过事件回传
-      // 清洗模型缺失时先下载（面板展示进度），失败就只保留导入结果
+      // 清洗模型缺失时只提示、不下载，保留导入结果
       if (!(await ensureCleanModels())) {
-        setImportNote(`${parts.join("，")}；清洗模型未下载，未继续处理`);
+        setImportNote(`${parts.join("，")}；清洗模型未随运行时安装，未继续处理`);
         return;
       }
       const prepared = await waitForPrepare(project.id);
@@ -412,7 +364,7 @@ export function DatasetPage() {
     // 后端拿到锁后立刻标记，避免"处理中却能再点一次"的错觉
     setBusyOp("处理数据集");
     try {
-      // 清洗模型不再随安装包分发：缺失时先下载（面板显示进度），失败就不启动处理
+      // 清洗模型随运行时安装：缺失就提示，不启动处理
       if (!(await ensureCleanModels())) {
         setBusy(null);
         setBusyOp(null);
@@ -539,44 +491,11 @@ export function DatasetPage() {
         </label>
       </div>
       <p className="mt-1 pl-5 text-[11px] leading-relaxed text-faint">
-        清洗模型首次使用时会自动下载（约 455 MB，仅一次，之后离线可用）。
+        清洗模型随内置运行时一起安装，不需要单独下载。
       </p>
 
-      {(cleanDlBusy || (cleanStatus?.missing.length ?? 0) > 0 || cleanDlError) && (
-        <div className="mt-2 pl-5">
-          <AutoSetupPanel
-            steps={deriveCleanSteps(
-              cleanStatus?.requested ?? cleanSteps,
-              cleanStatus?.installed ?? [],
-              cleanDl,
-            )}
-            percent={deriveCleanPercent(
-              cleanStatus?.requested ?? cleanSteps,
-              cleanStatus?.installed ?? [],
-              cleanDl,
-            )}
-            caption={
-              cleanDlBusy
-                ? `正在下载清洗模型… ${cleanDl?.step ?? 0} / ${cleanDl?.total ?? 0} MB`
-                : "清洗模型未就绪：点「下载清洗模型」或直接开始处理（会自动下载）"
-            }
-            error={cleanDlError}
-            note="每个模型只需下载一次，之后离线可用；下载期间不影响已有数据集。"
-          />
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={cleanDlBusy || !!busy || !!busyOp}
-              onClick={() => void ensureCleanModels()}
-            >
-              {cleanDlBusy ? "下载中…" : "下载清洗模型（约 455 MB）"}
-            </Button>
-            {cleanStatus?.missing.length === 0 && (
-              <span className="text-[11px] text-ok">清洗模型已就绪</span>
-            )}
-          </div>
-        </div>
+      {cleanModelsError && (
+        <p className="mt-2 pl-5 text-[12px] leading-relaxed text-danger">{cleanModelsError}</p>
       )}
 
       {qcProgress && (

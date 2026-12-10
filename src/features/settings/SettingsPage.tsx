@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/Button";
 import { UpdateChecker } from "./UpdateChecker";
 import { DonateDialog } from "./DonateDialog";
 import { backend, type BootstrapInfo, type DoctorReport } from "@/lib/backend";
+import { isTauri } from "@/lib/api";
+import { listen } from "@tauri-apps/api/event";
 import { toErrorText } from "@/lib/errors";
 
 const TONE: Record<string, string> = {
@@ -44,6 +46,8 @@ export function SettingsPage() {
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>("tray");
   const [closeBehaviorError, setCloseBehaviorError] = useState<string | null>(null);
+  const [runtimeBusy, setRuntimeBusy] = useState(false);
+  const [runtimeNote, setRuntimeNote] = useState<string | null>(null);
   const [donateOpen, setDonateOpen] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -127,6 +131,41 @@ export function SettingsPage() {
     (option) => option.value === closeBehavior,
   );
 
+  /** 重新下载运行时（清洗模型随内置于运行时，缺模型时用这个入口补齐）。 */
+  async function redownloadRuntime() {
+    if (!isTauri()) {
+      setRuntimeNote("浏览器预览没有运行时安装能力。");
+      return;
+    }
+    setRuntimeBusy(true);
+    setRuntimeNote("正在下载运行时…");
+    let unlisten: (() => void) | undefined;
+    try {
+      unlisten = await listen<{ stage?: string; percent?: number; message?: string }>(
+        "runtime-progress",
+        (event) => {
+          const p = event.payload;
+          if (p.stage === "done") {
+            setRuntimeBusy(false);
+            setRuntimeNote("运行时已更新（含清洗模型）");
+            unlisten?.();
+          } else if (p.stage === "error") {
+            setRuntimeBusy(false);
+            setRuntimeNote(`运行时下载失败：${p.message ?? "未知原因"}`);
+            unlisten?.();
+          } else if (typeof p.percent === "number") {
+            setRuntimeNote(`正在下载运行时… ${Math.round(p.percent)}%`);
+          }
+        },
+      );
+      await backend.installRuntimeFromRelease();
+    } catch (e) {
+      setRuntimeBusy(false);
+      setRuntimeNote(`运行时下载失败：${toErrorText(e)}`);
+      unlisten?.();
+    }
+  }
+
   return (
     <>
       <PageHeader
@@ -176,6 +215,13 @@ export function SettingsPage() {
               {theme === "dark" ? "切换到浅色" : "切换到深色"}
             </Button>
           </div>
+          <div className="mt-2 flex items-center justify-between border-t border-line pt-2 text-[12px]">
+            <span className="text-muted">运行时（含清洗模型）</span>
+            <Button size="sm" disabled={runtimeBusy} onClick={() => void redownloadRuntime()}>
+              {runtimeBusy ? "下载中…" : "重新下载运行时"}
+            </Button>
+          </div>
+          {runtimeNote && <p className="mt-1 text-[11px] leading-relaxed text-muted">{runtimeNote}</p>}
         </div>
 
         <div className="rounded-lg border border-line bg-surface p-3.5">

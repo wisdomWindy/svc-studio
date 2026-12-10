@@ -548,7 +548,6 @@ pub fn run() {
             commands::dataset::dataset_busy,
             commands::dataset::dataset_import,
             commands::dataset::dataset_prepare,
-        commands::dataset::dataset_clean_models,
         commands::dataset::dataset_clean_models_status,
             commands::dataset::dataset_qc,
             commands::dataset::dataset_slice,
