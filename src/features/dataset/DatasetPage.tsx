@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PageHeader } from "@/components/PageHeader";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { Button } from "@/components/ui/Button";
@@ -280,8 +280,13 @@ export function DatasetPage() {
     });
   }
 
+  // 拖拽事件可能被重复投递：导入是重操作，同一时刻只允许一次
+  const importingRef = useRef(false);
+
   async function handleImport(paths: string[]) {
     if (!project) return;
+    if (importingRef.current) return;
+    importingRef.current = true;
     setBusy("import");
     setError(null);
     setImportNote(null);
@@ -347,8 +352,12 @@ export function DatasetPage() {
       // 处理链刚跑过：刷新「已处理」状态，按钮随之变成「重新处理（仅新文件）」
       void backend.datasetState(project.id).then(setPrepared).catch(() => undefined);
     } catch (e) {
-      setError(toErrorText(e));
+      const text = toErrorText(e);
+      // 并发导入/处理撞锁不是用户操作错误：提示一句即可，不弹红色错误
+      if (text.includes("SVC-3010")) setImportNote("已有导入/处理任务在进行中，本次忽略");
+      else setError(text);
     } finally {
+      importingRef.current = false;
       setBusy(null);
     }
   }

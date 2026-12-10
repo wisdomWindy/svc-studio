@@ -27,15 +27,22 @@ export function DatasetDropZone({
 }) {
   const [over, setOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const activeRef = useRef(true);
+  // onImport 每次渲染都是新函数：用 ref 持有最新值，监听只注册一次，
+  // 否则每次渲染都会重新订阅，异步 unlisten 还没拿到就清理 → 旧监听泄漏 →
+  // 一次拖拽触发多次导入（表现为 SVC-3010「数据集正在执行其他操作」）。
+  const onImportRef = useRef(onImport);
 
   useEffect(() => {
-    activeRef.current = true;
+    onImportRef.current = onImport;
+  }, [onImport]);
+
+  useEffect(() => {
+    let cancelled = false;
     let unlisten: (() => void) | undefined;
     void (async () => {
       try {
-        unlisten = await getCurrentWebview().onDragDropEvent((event) => {
-          if (!activeRef.current) return;
+        const fn = await getCurrentWebview().onDragDropEvent((event) => {
+          if (cancelled) return;
           if (event.payload.type === "enter" || event.payload.type === "over") {
             setOver(true);
           } else if (event.payload.type === "leave") {
@@ -43,18 +50,21 @@ export function DatasetDropZone({
           } else if (event.payload.type === "drop") {
             setOver(false);
             const paths = event.payload.paths ?? [];
-            if (paths.length > 0) onImport(paths);
+            if (paths.length > 0) onImportRef.current(paths);
           }
         });
+        // 订阅返回前组件已卸载：立刻退订，避免监听泄漏
+        if (cancelled) fn();
+        else unlisten = fn;
       } catch {
         // 浏览器预览环境没有 Tauri webview，忽略
       }
     })();
     return () => {
-      activeRef.current = false;
+      cancelled = true;
       unlisten?.();
     };
-  }, [onImport]);
+  }, []);
 
   async function pickFiles() {
     setError(null);
