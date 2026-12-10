@@ -509,9 +509,6 @@ export function DatasetPage() {
           <span className="text-[11px] text-faint">（默认关：会压低 OVRL）</span>
         </label>
       </div>
-      <p className="mt-1 pl-5 text-[11px] leading-relaxed text-faint">
-        清洗模型随内置运行时一起安装，不需要单独下载。
-      </p>
 
       {cleanModelsError && (
         <p className="mt-2 pl-5 text-[12px] leading-relaxed text-danger">{cleanModelsError}</p>
