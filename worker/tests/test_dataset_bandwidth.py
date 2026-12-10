@@ -124,3 +124,21 @@ def test_44k_bandlimited_is_not_sampling_limited(work: Path) -> None:
     result = dataset_bandwidth.scan(str(root))
     assert result["samplingRateLimitedFiles"] == 0
     assert result["verdict"]["level"] in {"dull", "very-dull"}
+
+
+def test_15k_to_19k_is_acceptable(work: Path) -> None:
+    """15–19 kHz 判「可接受」；14–15 kHz 才是「偏闷」。（阈值从 16k 下调到 15k）"""
+    root = work / "dataset_raw"
+    _write_noise(root / "spk" / "ok.wav", 5, 44100, lowpass=16000)
+    result = dataset_bandwidth.scan(str(root))
+    assert 15000 <= result["medianRolloffHz"] < 19000
+    assert result["verdict"]["level"] == "ok", result["verdict"]
+    assert "可接受" in result["verdict"]["label"]
+
+
+def test_14k_to_15k_is_dull(work: Path) -> None:
+    root = work / "dataset_raw"
+    _write_noise(root / "spk" / "dull.wav", 5, 44100, lowpass=14500)
+    result = dataset_bandwidth.scan(str(root))
+    assert 14000 <= result["medianRolloffHz"] < 15000
+    assert result["verdict"]["level"] == "dull", result["verdict"]
