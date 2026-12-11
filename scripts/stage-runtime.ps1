@@ -1,4 +1,4 @@
-﻿# 把运行时、上游源码与前端产物 staged 到 src-tauri/resources，并生成 DLL/文件清单。
+# 把运行时、上游源码与前端产物 staged 到 src-tauri/resources，并生成 DLL/文件清单。
 # tauri.conf.json 的 bundle.resources 指向这里；安装后 ~ 随包分发。
 # 用法：powershell -ExecutionPolicy Bypass -File scripts/stage-runtime.ps1 [-DryRun]
 
@@ -51,6 +51,15 @@ New-Item -ItemType Directory -Force -Path $resources | Out-Null
 if (Test-Path $separatorBackup) {
     Move-Item $separatorBackup (Join-Path $resources "separator")
     Write-Host "    已恢复分离模型（MDX23C）"
+} else {
+    # 安装包不再内置分离模型（改由运行时下发），但 tauri bundle.resources 里的
+    # resources/separator/**/* 需要目录存在，否则构建脚本直接报
+    # "glob pattern resources/separator/**/* path not found"
+    $separatorDir = Join-Path $resources "separator"
+    New-Item -ItemType Directory -Force -Path $separatorDir | Out-Null
+    Set-Content -Path (Join-Path $separatorDir "README.txt") `
+        -Value "separator models are delivered with the runtime assets" -Encoding ASCII
+    Write-Host "    分离模型随运行时下发（安装包不内置）"
 }
 
 if (Test-Path "runtime") {
