@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from . import vocal_mix
 from .. import audio
-from ..audio import clipping_ratio, peak_dbfs, protect_peak, read_wav, resample_linear, to_mono_if_needed, write_wav, trim_silence
+from ..audio import clipping_ratio, peak_dbfs, protect_peak, read_wav, resample_linear, to_mono_if_needed, write_wav
 
 Runner = Callable[[Dict[str, Any], Path], None]
 
@@ -180,7 +180,10 @@ def normalize_input(src: Path, dst: Path) -> None:
         if source is not src:
             source.unlink(missing_ok=True)
     mono = to_mono_if_needed(wav)
-    trimmed = trim_silence(mono, wav.sample_rate)
+    # 不能裁静音：分离路径是「转换后的人声 + 整段伴奏」混音，一旦把输入的人声头部静音裁掉，
+    # 人声就会相对伴奏整体提前（现场：前奏几秒的歌，输出人声提前同样时长）。
+    # 静音交给切片器（slice_db）和混音阶段处理，这里必须保持时长不变。
+    trimmed = mono
     resampled = resample_linear(trimmed, wav.sample_rate, TARGET_SR)
     write_wav(dst, protect_peak(resampled, -1.0), TARGET_SR, 1)
 
