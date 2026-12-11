@@ -1,4 +1,4 @@
-# 把运行时、上游源码与前端产物 staged 到 src-tauri/resources，并生成 DLL/文件清单。
+﻿# 把运行时、上游源码与前端产物 staged 到 apps/desktop/src-tauri/resources，并生成 DLL/文件清单。
 # tauri.conf.json 的 bundle.resources 指向这里；安装后 ~ 随包分发。
 # 用法：powershell -ExecutionPolicy Bypass -File scripts/stage-runtime.ps1 [-DryRun]
 
@@ -8,7 +8,7 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-$resources = "src-tauri/resources"
+$resources = "apps/desktop/src-tauri/resources"
 $required = @("runtime/python.exe", "runtime/worker/svc_bridge/__init__.py", "vendor/so-vits-svc/train.py")
 
 function Write-Step($text) { Write-Host "==> $text" -ForegroundColor Cyan }
@@ -72,7 +72,7 @@ if (Test-Path "runtime") {
   Write-Host "    跳过 runtime（瘦安装包：运行时单独安装）"
   $stagedWorker = $null
 }
-Copy-Item -Recurse -Force "worker\*" $stagedWorker
+Copy-Item -Recurse -Force "services\worker\*" $stagedWorker
 if (Test-Path "vendor/so-vits-svc") {
   Copy-Item -Recurse -Force "vendor/so-vits-svc" (Join-Path $resources "upstream")
 }
@@ -126,7 +126,7 @@ if (-not (Test-Path $ffmpegSrc)) {
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "scripts/fetch-ffmpeg.ps1")
 }
 if (Test-Path $ffmpegSrc) {
-  $binDir = Join-Path $root "src-tauri/resources/bin"
+  $binDir = Join-Path $root "apps/desktop/src-tauri/resources/bin"
   New-Item -ItemType Directory -Force -Path $binDir | Out-Null
   Copy-Item $ffmpegSrc (Join-Path $binDir "ffmpeg.exe") -Force
   Write-Host "    已内置 ffmpeg（$([math]::Round((Get-Item $ffmpegSrc).Length/1MB,1)) MB）"

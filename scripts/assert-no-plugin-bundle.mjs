@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const argIndex = process.argv.indexOf('--config')
-const configPath = argIndex > -1 ? resolve(process.argv[argIndex + 1]) : join(root, 'src-tauri', 'tauri.conf.json')
+const configPath = argIndex > -1 ? resolve(process.argv[argIndex + 1]) : join(root, 'apps', 'desktop', 'src-tauri', 'tauri.conf.json')
 
 const problems = []
 

@@ -20,8 +20,8 @@ function Write-Step($text) { Write-Host "==> $text" -ForegroundColor Cyan }
 Write-Step "检查前置"
 $checks = [ordered]@{
   "package.json"          = Test-Path "package.json"
-  "src-tauri/Cargo.toml"  = Test-Path "src-tauri/Cargo.toml"
-  "resources staged"      = (-not $WithRuntime) -or (Test-Path "src-tauri/resources/MANIFEST.json")
+  "apps/desktop/src-tauri/Cargo.toml"  = Test-Path "apps/desktop/src-tauri/Cargo.toml"
+  "resources staged"      = (-not $WithRuntime) -or (Test-Path "apps/desktop/src-tauri/resources/MANIFEST.json")
   "AGPL 原文"             = Test-Path "vendor/so-vits-svc/LICENSE"
 }
 foreach ($key in $checks.Keys) {
@@ -53,7 +53,7 @@ if (-not $SkipBuild) {
 }
 
 New-Item -ItemType Directory -Force -Path $out | Out-Null
-$bundle = "src-tauri/target/release/bundle/nsis"
+$bundle = "apps/desktop/src-tauri/target/release/bundle/nsis"
 Get-ChildItem $bundle -Filter "*.exe" -ErrorAction SilentlyContinue | Copy-Item -Destination $out
 
 Write-Step "生成校验和"
@@ -73,7 +73,7 @@ foreach ($section in @("dependencies", "devDependencies")) {
     }
   }
 }
-$cargo = Get-Content "src-tauri/Cargo.toml" -Raw
+$cargo = Get-Content "apps/desktop/src-tauri/Cargo.toml" -Raw
 $cargoNames = [regex]::Matches($cargo, '(?m)^([a-zA-Z0-9_\-]+)\s*=\s*"') | ForEach-Object { $_.Groups[1].Value }
 foreach ($name in $cargoNames) {
   $components += [ordered]@{ type = "library"; name = $name; version = "unspecified"; ecosystem = "cargo" }
@@ -102,13 +102,13 @@ SVC Studio $Version 源码获取方式
 
 Write-Step "源码归档"
 # 用 tar 直接从工作树打包并排除重型目录：不再先复制到 %TEMP%（C 盘常常没空间），
-# 也避免把 src-tauri/target 这类构建产物塞进 AGPL 源码包。
+# 也避免把 apps/desktop/src-tauri/target 这类构建产物塞进 AGPL 源码包。
 $sourceZip = Join-Path $out "source-$Version.zip"
 if (Test-Path $sourceZip) { Remove-Item -Force $sourceZip }
 $tarArgs = @(
   "-a", "-c", "-f", $sourceZip,
   "--exclude=node_modules",
-  "--exclude=src-tauri/target",
+  "--exclude=apps/desktop/src-tauri/target",
   "--exclude=dist",
   "--exclude=artifacts",
   "--exclude=.git",

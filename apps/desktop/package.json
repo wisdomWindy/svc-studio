@@ -1,0 +1,17 @@
+{
+  "name": "@svc/desktop",
+  "private": true,
+  "version": "1.0.19",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "preview": "vite preview",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@svc/core": "workspace:*",
+    "@svc/ui": "workspace:*"
+  }
+}

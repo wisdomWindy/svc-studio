@@ -28,7 +28,7 @@ function Step($name, [scriptblock]$body) {
 
 Step "tsc --noEmit" { & pnpm.cmd typecheck }
 Step "vitest" { & pnpm.cmd test -- --reporter=dot }
-Step "pytest" { & python -m pytest worker/tests -q }
+Step "pytest" { & python -m pytest services/worker/tests -q }
 Step "state artifacts" { & python docs/requests/intent_770b99fe990a4a0d/tools/check_state.py }
 Step "verification ledger" { & python docs/requests/intent_770b99fe990a4a0d/tools/check_verification.py }
 Step "error cases" { & python docs/requests/intent_770b99fe990a4a0d/tools/check_error_cases.py }
@@ -38,11 +38,11 @@ Step "bundle budget" { & node scripts/assert-budget.mjs }
 Step "no plugin in bundle" { & node scripts/assert-no-plugin-bundle.mjs }
 
 if (-not $SkipRust) {
-  Step "cargo fmt" { & $cargo fmt --manifest-path src-tauri/Cargo.toml --check }
+  Step "cargo fmt" { & $cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --check }
   Step "cargo clippy" {
-    & $cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+    & $cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
   }
-  Step "cargo test" { & $cargo test --manifest-path src-tauri/Cargo.toml --quiet }
+  Step "cargo test" { & $cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --quiet }
 }
 
 if ($failed.Count -gt 0) {

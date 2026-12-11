@@ -6,8 +6,8 @@ dist-ssr/
 .DS_Store
 
 # Rust
-src-tauri/target/
-src-tauri/gen/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
 
 # Python
 __pycache__/
@@ -15,13 +15,13 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-worker/*.egg-info/
+services/worker/*.egg-info/
 
 # è¿è¡Œæ—¶ä¸æ‰“åŒ…äº§ç‰©ï¼ˆä½“ç§¯å·¨å¤§ï¼‰
 assets/bin/
 runtime/
 runtime_*/
-src-tauri/resources/
+apps/desktop/src-tauri/resources/
 artifacts/
 perf/out/
 *.zip
@@ -78,5 +78,6 @@ docs/
 !plugins/svc-autopilot/docs/
 !plugins/svc-autopilot/docs/**
 
-# ±¾µØ tauri dev ÅäÖÃ£¨Ìø¹ı beforeDevCommand£¬vite ÊÖ¶¯Æğ£©
-src-tauri/tauri.dev-local.json
+# ï¿½ï¿½ï¿½ï¿½ tauri dev ï¿½ï¿½ï¿½Ã£ï¿½ï¿½ï¿½ï¿½ï¿½ beforeDevCommandï¿½ï¿½vite ï¿½Ö¶ï¿½ï¿½ï¿½
+apps/desktop/src-tauri/tauri.dev-local.json
+.turbo/

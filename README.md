@@ -7,7 +7,7 @@ so-vits-svc 4.1-Stable 的 Windows 桌面产线：导入数据 → 一键预处�
 | --- | --- |
 | 呈现 | React 19 + TypeScript + Vite + Tailwind（WebView2） |
 | 核心 | Rust + Tauri 2（任务状态机、SQLite、进程树、原子写、sha256） |
-| 执行 | 内置 Python 3.13 + torch 2.8.0+cu128 + fairseq-fixed（`worker/svc_bridge`） |
+| 执行 | 内置 Python 3.13 + torch 2.8.0+cu128 + fairseq-fixed（`services/worker/svc_bridge`） |
 
 ## 快速开始
 
@@ -42,7 +42,7 @@ pnpm run tauri dev    # 打开桌面窗口
 
 ```
 build-runtime.ps1    构建内置运行时（Python 3.13 + cu128，约 7.6GB）
-stage-runtime.ps1    运行时/上游/资产 staged 到 src-tauri/resources
+stage-runtime.ps1    运行时/上游/资产 staged 到 apps/desktop/src-tauri/resources
 verify-dlls.ps1      校验关键 DLL 与清单哈希
 release.ps1          SHA256SUMS / SBOM / licenses / 源码归档（-WithRuntime 打包运行时，>2GB 会被 NSIS 拒绝）
 install-runtime.ps1  把 runtime-*.zip 解压到数据目录
@@ -79,3 +79,18 @@ perf/            性能基线（入库，回归即阻断）
 - 验收台账：只在开发机本地保留（`docs/` 已列入 .gitignore）
 - 质量门：`cargo test 109 / pytest 100 / vitest 35 / clippy 0`
 - 已知限制：CPU 训练不支持；单安装包无法内含 7.6GB 运行时（NSIS 32 位 2GB 上限），故运行时单独分发。
+
+## 仓库结构（monorepo）
+
+```
+apps/desktop/        React 前端 + Tauri 壳（src-tauri）
+packages/core/       @svc/core：Tauri 命令封装、store、格式化、类型
+packages/ui/         @svc/ui：可复用组件与样式入口
+services/worker/     Python 执行层（svc_bridge）
+scripts/             构建 / 发布脚本
+vendor/              第三方上游（so-vits-svc）
+```
+
+- 包管理：pnpm workspace；任务编排与缓存：Turborepo（`turbo.json`）。
+- `pnpm dev` / `pnpm build` / `pnpm typecheck` 由 turbo 调度；`pnpm test` 统一跑根 vitest。
+- 发布产物：`apps/desktop/src-tauri/target/release/bundle/`。

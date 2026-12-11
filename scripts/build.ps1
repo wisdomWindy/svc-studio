@@ -18,7 +18,7 @@ Set-Location $root
 function Write-Step($text) { Write-Host "==> $text" -ForegroundColor Cyan }
 
 function Clear-BuildLeftovers([string]$profile) {
-  $target = Join-Path $root "src-tauri/target/$profile"
+  $target = Join-Path $root "apps/desktop/src-tauri/target/$profile"
   if (-not (Test-Path $target)) { return }
 
   # 1) 运行中的 exe 会锁文件：先结束进程（只结束本项目的）
@@ -51,13 +51,13 @@ function Invoke-DebugBuild {
   Write-Step "调试构建"
   & pnpm.cmd tauri build --debug --no-bundle
   if ($LASTEXITCODE -ne 0) { throw "调试构建失败（exit $LASTEXITCODE）" }
-  Write-Host "    产物：src-tauri/target/debug/svc-studio.exe"
+  Write-Host "    产物：apps/desktop/src-tauri/target/debug/svc-studio.exe"
 }
 
 function Invoke-ReleaseBuild {
   if ($WithRuntime) {
     Write-Step "发行构建（含运行时资源；>2GB 会被 NSIS 32 位限制拒绝）"
-    if (-not (Test-Path "src-tauri/resources/MANIFEST.json")) {
+    if (-not (Test-Path "apps/desktop/src-tauri/resources/MANIFEST.json")) {
       throw "资源未 staged：先运行 scripts/stage-runtime.ps1"
     }
     & pnpm.cmd tauri build --config src-tauri/tauri.bundle.json
@@ -66,7 +66,7 @@ function Invoke-ReleaseBuild {
     & pnpm.cmd tauri build
   }
   if ($LASTEXITCODE -ne 0) { throw "发行构建失败（exit $LASTEXITCODE）" }
-  Get-ChildItem "src-tauri/target/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue |
+  Get-ChildItem "apps/desktop/src-tauri/target/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue |
     ForEach-Object { Write-Host ("    产物：{0}（{1} MB）" -f $_.Name, [math]::Round($_.Length / 1MB, 1)) }
 }
 

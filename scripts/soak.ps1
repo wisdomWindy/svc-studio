@@ -21,7 +21,7 @@ if (-not (Test-Path $python)) { $python = Join-Path $root "runtime/python.exe" }
 if (-not (Test-Path $python)) { throw "找不到内置运行时：不允许使用系统 Python" }
 
 Write-Host "==> 启动应用"
-$app = Join-Path $root "src-tauri/target/debug/svc-studio.exe"
+$app = Join-Path $root "apps/desktop/src-tauri/target/debug/svc-studio.exe"
 $proc = Start-Process -FilePath $app -PassThru
 Start-Sleep -Seconds 5
 

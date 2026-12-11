@@ -1,4 +1,4 @@
-# 构建 GPU 运行时（Python 3.13 + torch 2.8 cu128 + fairseq-fixed）
+﻿# 构建 GPU 运行时（Python 3.13 + torch 2.8 cu128 + fairseq-fixed）
 param([switch]$DryRun)
 
 $ErrorActionPreference = "Stop"
@@ -241,7 +241,7 @@ if (-not (Test-Path $demucsWeight)) {
 Write-Host "==> 复制 worker"
 $dstWorker = Join-Path $out "worker"
 New-Item -ItemType Directory -Force -Path $dstWorker | Out-Null
-Copy-Item -Recurse -Force "worker\*" $dstWorker
+Copy-Item -Recurse -Force "services\worker\*" $dstWorker
 
 # 清洗模型（UVR VR 架构）随运行时分发：首次启动下载运行时就把模型带到本地，
 # 数据集页面不再按需下载 455MB。放 <runtime>/uvr5_models，worker 的 model_roots 会先查这里。

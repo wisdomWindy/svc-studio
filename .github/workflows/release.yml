@@ -89,7 +89,7 @@ jobs:
         shell: pwsh
         continue-on-error: true
         run: |
-          $dir = "src-tauri/resources/pretrain/dnsmos"
+          $dir = "apps/desktop/src-tauri/resources/pretrain/dnsmos"
           New-Item -ItemType Directory -Force $dir | Out-Null
           $base = "https://raw.githubusercontent.com/microsoft/DNS-Challenge/master/DNSMOS/DNSMOS"
           foreach ($f in @("sig_bak_ovr.onnx", "model_v8.onnx")) {
@@ -115,7 +115,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          $files = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe*
+          $files = Get-ChildItem apps/desktop/src-tauri/target/release/bundle/nsis/*.exe*
           Write-Host "uploading $($files.Count) windows assets"
           foreach ($f in $files) { gh release upload $env:TAG $f.FullName --clobber }
 
@@ -137,21 +137,21 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Stage resources
         run: |
-          mkdir -p src-tauri/resources/upstream src-tauri/resources/assets src-tauri/resources/bin
-          cp -R vendor/so-vits-svc/. src-tauri/resources/upstream/
-          rm -rf src-tauri/resources/upstream/.git
-          cp assets/manifest.json src-tauri/resources/assets/
-          echo "ffmpeg provided by system" > src-tauri/resources/bin/README.txt
-          mkdir -p src-tauri/resources/pretrain/nsf_hifigan
-          curl -L --fail --retry 3 -o src-tauri/resources/pretrain/checkpoint_best_legacy_500.pt https://hf-mirror.com/lj1995/VoiceConversionWebUI/resolve/main/hubert_base.pt
-          curl -L --fail --retry 3 -o src-tauri/resources/pretrain/rmvpe.pt https://hf-mirror.com/datasets/ylzz1997/rmvpe_pretrain_model/resolve/main/rmvpe.pt
-          curl -L --fail --retry 3 -o src-tauri/resources/pretrain/nsf_hifigan/model https://hf-mirror.com/choihkk/nsf-hifigan/resolve/main/model
-          curl -L --fail --retry 3 -o src-tauri/resources/pretrain/nsf_hifigan/config.json https://hf-mirror.com/choihkk/nsf-hifigan/resolve/main/config.json
+          mkdir -p apps/desktop/src-tauri/resources/upstream apps/desktop/src-tauri/resources/assets apps/desktop/src-tauri/resources/bin
+          cp -R vendor/so-vits-svc/. apps/desktop/src-tauri/resources/upstream/
+          rm -rf apps/desktop/src-tauri/resources/upstream/.git
+          cp assets/manifest.json apps/desktop/src-tauri/resources/assets/
+          echo "ffmpeg provided by system" > apps/desktop/src-tauri/resources/bin/README.txt
+          mkdir -p apps/desktop/src-tauri/resources/pretrain/nsf_hifigan
+          curl -L --fail --retry 3 -o apps/desktop/src-tauri/resources/pretrain/checkpoint_best_legacy_500.pt https://hf-mirror.com/lj1995/VoiceConversionWebUI/resolve/main/hubert_base.pt
+          curl -L --fail --retry 3 -o apps/desktop/src-tauri/resources/pretrain/rmvpe.pt https://hf-mirror.com/datasets/ylzz1997/rmvpe_pretrain_model/resolve/main/rmvpe.pt
+          curl -L --fail --retry 3 -o apps/desktop/src-tauri/resources/pretrain/nsf_hifigan/model https://hf-mirror.com/choihkk/nsf-hifigan/resolve/main/model
+          curl -L --fail --retry 3 -o apps/desktop/src-tauri/resources/pretrain/nsf_hifigan/config.json https://hf-mirror.com/choihkk/nsf-hifigan/resolve/main/config.json
       - name: Fetch separator model
         continue-on-error: true
         run: |
-          mkdir -p src-tauri/resources/separator
-          out=src-tauri/resources/separator/MDX23C-8KFFT-InstVoc_HQ.ckpt
+          mkdir -p apps/desktop/src-tauri/resources/separator
+          out=apps/desktop/src-tauri/resources/separator/MDX23C-8KFFT-InstVoc_HQ.ckpt
           url="https://github.com/${{ github.repository }}/releases/download/assets-separator/MDX23C-8KFFT-InstVoc_HQ.ckpt"
           for i in 1 2 3 4 5 6; do
             curl -L --fail --retry 5 --retry-all-errors --connect-timeout 20 -o "$out" "$url" || true
@@ -159,21 +159,21 @@ jobs:
             echo "separator retry $i"; sleep $((10 * i))
           done
           echo "::warning::separator 模型下载失败，dmg 将不含 MDX23C"
-          echo "not bundled" > src-tauri/resources/separator/README.txt
+          echo "not bundled" > apps/desktop/src-tauri/resources/separator/README.txt
 
       - name: Stage UVR param jsons
         shell: pwsh
         run: |
-          $params = "src-tauri/resources/upstream/vr_modelparams"
+          $params = "apps/desktop/src-tauri/resources/upstream/vr_modelparams"
           New-Item -ItemType Directory -Force $params | Out-Null
-          Copy-Item "src-tauri/uvr_modelparams/*.json" $params -Force
+          Copy-Item "apps/desktop/src-tauri/uvr_modelparams/*.json" $params -Force
           Write-Host "UVR param jsons staged（模型改为首次使用时按需下载，不进安装包）"
 
       - name: Fetch roformer model
         continue-on-error: true
         run: |
-          mkdir -p src-tauri/resources/separator
-          out=src-tauri/resources/separator/model_bs_roformer_ep_368_sdr_12.9628.ckpt
+          mkdir -p apps/desktop/src-tauri/resources/separator
+          out=apps/desktop/src-tauri/resources/separator/model_bs_roformer_ep_368_sdr_12.9628.ckpt
           url="https://hf-mirror.com/Politrees/UVR_resources/resolve/main/models/Roformer/BandSplit/model_bs_roformer_ep_368_sdr_12.9628.ckpt"
           for i in 1 2 3 4 5 6; do
             curl -L --fail --retry 5 --retry-all-errors --connect-timeout 30 -o "$out" "$url" || true
@@ -186,10 +186,10 @@ jobs:
       - name: Fetch dnsmos models
         continue-on-error: true
         run: |
-          mkdir -p src-tauri/resources/pretrain/dnsmos
+          mkdir -p apps/desktop/src-tauri/resources/pretrain/dnsmos
           base="https://raw.githubusercontent.com/microsoft/DNS-Challenge/master/DNSMOS/DNSMOS"
           for f in sig_bak_ovr.onnx model_v8.onnx; do
-            out="src-tauri/resources/pretrain/dnsmos/$f"
+            out="apps/desktop/src-tauri/resources/pretrain/dnsmos/$f"
             for i in 1 2 3; do
               curl -L --fail --retry 3 --connect-timeout 20 -o "$out" "$base/$f" || true
               if [ -f "$out" ] && [ "$(wc -c < "$out")" -gt 100000 ]; then echo "$f ok"; break; fi
@@ -212,7 +212,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "$TAG" src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg --clobber
+        run: gh release upload "$TAG" apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg --clobber
 
   runtime:
     name: build python runtime

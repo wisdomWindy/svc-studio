@@ -1,0 +1,12 @@
+{
+  "name": "@svc/core",
+  "private": true,
+  "version": "1.0.19",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "exports": {
+    "./*": "./src/*.ts"
+  }
+}

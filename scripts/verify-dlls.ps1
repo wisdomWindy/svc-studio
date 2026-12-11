@@ -2,9 +2,9 @@
 # 用法：powershell -File scripts/verify-dlls.ps1 [-InstallDir <path>] [-DryRun]
 
 param(
-  [string]$InstallDir = "src-tauri/resources",
+  [string]$InstallDir = "apps/desktop/src-tauri/resources",
   # 允许指定清单：H3 自测会用合成清单验证"能通过也能拦住"
-  [string]$ManifestPath = "src-tauri/resources/MANIFEST.json",
+  [string]$ManifestPath = "apps/desktop/src-tauri/resources/MANIFEST.json",
   [switch]$DryRun
 )
 
