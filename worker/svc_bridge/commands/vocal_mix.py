@@ -77,7 +77,10 @@ def _build_roformer(model_name: str, model_kwargs: dict):
     mod_cls = "MelBandRoformer" if mel else "BSRoformer"
     module_tail = "mel_band_roformer" if mel else "bs_roformer"
     candidates = [
-        # 仓库自带（vendor/so-vits-svc/bs_roformer_module）——发布版走这条
+        # 仓库自带的新实现（Applio roformer_lib）：旧实现在 torch 2.8 + RTX 50 系上会把
+        # 权重跑成近似静音，同一权重换这份可正常分离。
+        ("bs_roformer_module.roformer_lib.bs_roformer", mod_cls),
+        # 旧实现：保留兜底（部分老环境只有它）
         (f"bs_roformer_module.roformer.{module_tail}", mod_cls),
         # 装了 audio-separator 时也可以直接用它的实现
         (f"audio_separator.separator.uvr_lib_v5.roformer.{module_tail}", mod_cls),
