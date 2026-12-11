@@ -7,6 +7,7 @@ so-vits-svc 会把整个输入当成人声来转换：直接喂整首歌，伴�
 
 from __future__ import annotations
 
+import math
 import shutil
 import sys
 from pathlib import Path
@@ -220,12 +221,57 @@ def separate_song_roformer(
     }
 
 
+# 分离出来的「人声」低于这个电平就认为引擎没真正分离出人声（实测损坏的
+# RoFormer 会给出 -121 dBFS 的近似静音，后续推理会整段跳过，用户只拿到伴奏）。
+SEPARATION_MIN_VOCAL_DBFS = -60.0
+
+# 本次进程里 RoFormer 已经证明不可用：后续文件直接跳过，避免每个文件都白跑一遍
+_ROFORMER_BROKEN = False
+
+
+def _vocals_usable(result: Optional[Dict[str, Any]]) -> bool:
+    if not result:
+        return False
+    path = Path(str(result.get("vocals") or ""))
+    if not path.is_file():
+        return False
+    try:
+        import soundfile as sf  # RoFormer 写 FLOAT wav，audio.read_wav 只认 PCM16
+
+        data, _sr = sf.read(str(path), dtype="float32", always_2d=True)
+    except Exception:  # noqa: BLE001
+        try:
+            wav = audio.read_wav(path)
+        except Exception:  # noqa: BLE001
+            return False
+        data = (
+            np.frombuffer(wav.samples.tobytes(), dtype="<i2").astype("float32") / 32768.0
+        )[:, None]
+    if data.size == 0:
+        return False
+    mono = data.mean(axis=1)
+    rms = float(np.sqrt((mono ** 2).mean()))
+    return 20.0 * math.log10(max(rms, 1e-12)) > SEPARATION_MIN_VOCAL_DBFS
+
+
+def _discard_separation(result: Optional[Dict[str, Any]]) -> None:
+    """删掉不可用的分离产物：各引擎按同名缓存，留着会让下一个引擎直接返回它。"""
+    if not result:
+        return
+    for key in ("vocals", "accompaniment"):
+        path = Path(str(result.get(key) or ""))
+        if path.is_file():
+            path.unlink(missing_ok=True)
+
+
 def separate_song(src: Path, dest_dir: Path, device: str = "", model: str = "htdemucs") -> Dict[str, Any]:
     """把一首歌拆成 vocals / accompaniment（44.1k wav）。
 
     引擎顺序可用 `SVCSTUDIO_SEPARATOR` 指定：auto（默认）/ roformer / mdx23c / demucs。
-    auto = RoFormer（有资源时）→ MDX23C → Demucs。
+    auto = RoFormer（有资源且可用时）→ MDX23C → Demucs；任何引擎给出近似静音的人声轨
+    都会被丢弃并回退，避免下游拿到「只有伴奏」的输入。
     """
+    global _ROFORMER_BROKEN
     dest_dir.mkdir(parents=True, exist_ok=True)
     vocals = dest_dir / (src.stem + ".vocals.wav")
     accomp = dest_dir / (src.stem + ".accompaniment.wav")
@@ -275,12 +321,16 @@ def separate_song(src: Path, dest_dir: Path, device: str = "", model: str = "htd
     import os as _os
 
     choice = _os.environ.get("SVCSTUDIO_SEPARATOR", "auto").strip().lower()
-    if choice in ("auto", "roformer", "bs-roformer", "bs_roformer", "mbr"):
+    if choice in ("auto", "roformer", "bs-roformer", "bs_roformer", "mbr") and not _ROFORMER_BROKEN:
         try:
             rf = separate_song_roformer(src, dest_dir, device)
             if rf is not None:
-                return rf
-            if choice != "auto":
+                if _vocals_usable(rf):
+                    return rf
+                _ROFORMER_BROKEN = True
+                _log("[separate] RoFormer 的人声轨接近静音，丢弃并回退到 MDX23C（本进程后续文件不再尝试）")
+                _discard_separation(rf)
+            elif choice != "auto":
                 _log("[separate] RoFormer 资源不全（权重 / 配置 / bs_roformer 包），继续回退")
         except Exception as exc:  # noqa: BLE001
             _log(f"[separate] RoFormer 失败，回退：{exc}")
@@ -288,7 +338,10 @@ def separate_song(src: Path, dest_dir: Path, device: str = "", model: str = "htd
         try:
             mdx_result = separate_song_mdx(src, dest_dir, device)
             if mdx_result is not None:
-                return mdx_result
+                if _vocals_usable(mdx_result):
+                    return mdx_result
+                _log("[separate] MDX23C 的人声轨接近静音，丢弃并回退到 Demucs")
+                _discard_separation(mdx_result)
             # 返回 None 表示权重/配置没装上，不会抛异常，所以这里必须显式提示
             _log(
                 "[separate] 找不到 MDX23C 权重或 mdx_model_data 配置，改用 Demucs；"
@@ -325,20 +378,24 @@ def separate_song(src: Path, dest_dir: Path, device: str = "", model: str = "htd
         arr = tensor.detach().cpu().numpy()
         other = arr if other is None else other + arr
     if other is None:
-        return {"ok": False, "error": "分离结果没有伴奏声部"}
+        raise RuntimeError("分离失败：Demucs 没有输出伴奏声部")
 
     from demucs.audio import save_audio as save
 
     import torch
 
     save(torch.from_numpy(other), str(accomp), separator.samplerate)
-    return {
+    result = {
         "ok": True,
         "vocals": vocals,
         "accompaniment": accomp,
         "cached": False,
         "engine": f"demucs:{model}",
     }
+    if not _vocals_usable(result):
+        _discard_separation(result)
+        raise RuntimeError("分离失败：所有引擎都没有分离出可用人声（人声轨接近静音）")
+    return result
 
 
 

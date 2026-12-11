@@ -13,11 +13,17 @@ from pathlib import Path
 
 import numpy as np
 
+from svc_bridge.audio import write_wav
 from svc_bridge.commands import vocal_mix
 
 
 def _project() -> Path:
     return Path(tempfile.mkdtemp(prefix="sep-decode-"))
+
+
+def _tone(path: Path) -> None:
+    t = np.arange(4410, dtype=np.float32) * 0.05
+    write_wav(path, (0.2 * np.sin(t)).astype(np.float32), 44100, 1)
 
 
 def test_non_wav_input_is_decoded_before_engine(monkeypatch) -> None:
@@ -32,8 +38,8 @@ def test_non_wav_input_is_decoded_before_engine(monkeypatch) -> None:
             captured["path"] = Path(path)
             vocals = dest_dir / (Path(path).stem + ".vocals.wav")
             accomp = dest_dir / (Path(path).stem + ".accompaniment.wav")
-            vocals.write_bytes(b"v")
-            accomp.write_bytes(b"a")
+            _tone(vocals)
+            _tone(accomp)
             return {"ok": True, "vocals": vocals, "accompaniment": accomp, "engine": "fake"}
 
         monkeypatch.setattr(vocal_mix, "separate_song_roformer", fake_roformer)
@@ -70,8 +76,8 @@ def test_wav_input_is_not_decoded(monkeypatch) -> None:
         def fake_roformer(path: Path, dest_dir: Path, device: str = ""):
             vocals = dest_dir / (Path(path).stem + ".vocals.wav")
             accomp = dest_dir / (Path(path).stem + ".accompaniment.wav")
-            vocals.write_bytes(b"v")
-            accomp.write_bytes(b"a")
+            _tone(vocals)
+            _tone(accomp)
             return {"ok": True, "vocals": vocals, "accompaniment": accomp, "engine": "fake"}
 
         monkeypatch.setattr(vocal_mix, "separate_song_roformer", fake_roformer)
@@ -121,8 +127,8 @@ def test_non_wav_input_is_decoded_to_stereo(monkeypatch) -> None:
             captured["path"] = Path(path)
             vocals = dest_dir / (Path(path).stem + ".vocals.wav")
             accomp = dest_dir / (Path(path).stem + ".accompaniment.wav")
-            vocals.write_bytes(b"v")
-            accomp.write_bytes(b"a")
+            _tone(vocals)
+            _tone(accomp)
             return {"ok": True, "vocals": vocals, "accompaniment": accomp, "engine": "fake"}
 
         monkeypatch.setattr(vocal_mix, "separate_song_roformer", fake_roformer)
