@@ -16,6 +16,7 @@ pub mod projects;
 pub mod runner;
 pub mod runtime_download;
 pub mod runtime_setup;
+pub mod separator;
 pub mod settings;
 pub mod train;
 #[cfg(test)]

@@ -539,6 +539,8 @@ pub fn run() {
             commands::doctor::doctor_report,
             commands::doctor::doctor_cached,
             commands::perf::save_probe_result,
+            commands::separator::separator_models_status,
+            commands::separator::install_separator_models,
             commands::diagnostics::export_diagnostics,
             commands::dataset::dataset_scan,
             commands::dataset::dataset_bandwidth,

@@ -30,10 +30,16 @@ Step "tsc --noEmit" { & pnpm.cmd typecheck }
 Step "vitest" { & pnpm.cmd test -- --reporter=dot }
 Step "pytest" { & python -m pytest services/worker/tests -q }
 Step "plugin tests" { & pnpm.cmd test:plugin }
-Step "state artifacts" { & python docs/requests/intent_770b99fe990a4a0d/tools/check_state.py }
-Step "verification ledger" { & python docs/requests/intent_770b99fe990a4a0d/tools/check_verification.py }
-Step "error cases" { & python docs/requests/intent_770b99fe990a4a0d/tools/check_error_cases.py }
-Step "error codes" { & python docs/requests/intent_770b99fe990a4a0d/tools/check_error_codes.py }
+# 需求文档与证据目录不入库：全新克隆里没有 docs/requests，跳过这些门禁而不是直接失败。
+$docTools = "docs/requests/intent_770b99fe990a4a0d/tools"
+if (Test-Path $docTools) {
+  Step "state artifacts" { & python (Join-Path $docTools "check_state.py") }
+  Step "verification ledger" { & python (Join-Path $docTools "check_verification.py") }
+  Step "error cases" { & python (Join-Path $docTools "check_error_cases.py") }
+  Step "error codes" { & python (Join-Path $docTools "check_error_codes.py") }
+} else {
+  Write-Host "==> docs 门禁（本地未保留 docs/requests 工具，跳过）" -ForegroundColor Yellow
+}
 Step "dll gate selftest" { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-verify-dlls.ps1 }
 Step "bundle budget" { & node scripts/assert-budget.mjs }
 Step "no plugin in bundle" { & node scripts/assert-no-plugin-bundle.mjs }

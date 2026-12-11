@@ -95,3 +95,6 @@ vendor/              第三方上游（so-vits-svc）
 - 包管理：pnpm workspace；任务编排与缓存：Turborepo（`turbo.json`）。
 - `pnpm dev` / `pnpm build` / `pnpm typecheck` 由 turbo 调度；`pnpm test` 统一跑根 vitest。
 - 发布产物：`apps/desktop/src-tauri/target/release/bundle/`。
+
+开发提示：改了 `vendor/so-vits-svc` 后执行 `pnpm stage:dev`，把上游源码同步到
+`apps/desktop/src-tauri/resources/upstream`（CI 由 `stage-runtime.ps1` 完成）。

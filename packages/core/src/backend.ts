@@ -309,6 +309,13 @@ export const backend = {
   downloadMissingWeights: () => call<void>("download_missing_weights"),
   missingWeights: () => call<string[]>("missing_weights"),
   installRuntimeFromRelease: () => call<void>("install_runtime_from_release"),
+  /** 分离模型（MDX23C + RoFormer）是否齐全；旧版运行时升级后可能缺失 */
+  separatorModelsStatus: () =>
+    call<{ present: boolean; dir: string; bytes: number; missing: string[] }>(
+      "separator_models_status",
+    ),
+  /** 补下载分离模型（约 1.0GB）；进度通过 separator-progress 事件回传 */
+  installSeparatorModels: () => call<void>("install_separator_models"),
   doctorCached: () =>
     call<{ trainable: boolean; blocking: string[] } | null>("doctor_cached"),
   exportDiagnostics: () =>
