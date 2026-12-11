@@ -1,7 +1,7 @@
 {
   "name": "svc-studio",
   "private": true,
-  "version": "1.0.19",
+  "version": "1.2.0",
   "type": "module",
   "packageManager": "pnpm@11.28.5",
   "engines": {
