@@ -1,4 +1,4 @@
-﻿# 发布打包：构建 → 收集产物 → SHA256 → SBOM → 许可证 → 源码归档。
+﻿﻿# 发布打包：构建 → 收集产物 → SHA256 → SBOM → 许可证 → 源码归档。
 # 用法：powershell -File scripts/release.ps1 [-Version 0.1.0] [-DryRun]
 
 param(
@@ -110,6 +110,7 @@ $tarArgs = @(
   "--exclude=node_modules",
   "--exclude=apps/desktop/src-tauri/target",
   "--exclude=dist",
+  "--exclude=apps/desktop/dist",
   "--exclude=artifacts",
   "--exclude=.git",
   "--exclude=runtime",

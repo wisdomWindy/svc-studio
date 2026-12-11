@@ -8,6 +8,7 @@
   },
   "exports": {
     "./styles.css": "./src/styles/index.css",
+    "./cn": "./src/cn.ts",
     "./*": "./src/*.tsx",
     "./*/*": "./src/*/*.tsx",
     "./*/*/*": "./src/*/*/*.tsx"

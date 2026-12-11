@@ -1,15 +1,16 @@
-// 首屏 JS 预算：dist/assets/*.js 的 gzip 总和 ≤ 180KB（spec §12）。
+// 首屏 JS 预算：apps/desktop/dist/assets/*.js 的 gzip 总和 ≤ 180KB（spec §12）。
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { join } from "node:path";
 
 const LIMIT = 180 * 1024;
-const dir = "dist/assets";
+const argIdx = process.argv.indexOf("--dir");
+const dir = argIdx > -1 ? process.argv[argIdx + 1] : join("apps", "desktop", "dist", "assets");
 let files;
 try {
   files = readdirSync(dir).filter((f) => f.endsWith(".js"));
 } catch {
-  console.error("dist/assets 不存在，先运行 pnpm build");
+  console.error(`${dir} 不存在，先运行 pnpm build`);
   process.exit(1);
 }
 

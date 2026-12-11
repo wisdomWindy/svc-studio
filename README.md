@@ -59,12 +59,13 @@ install-runtime.ps1  把 runtime-*.zip 解压到数据目录
 ## 目录
 
 ```
-src/             前端（features 按页面，lib 放 api/ipc）
-src-tauri/       Rust 核心（commands / core / infra / bridge）
-worker/          Python 执行层（svc_bridge）
+apps/desktop/    前端 + Tauri 壳（src-tauri、public、vite/tailwind 配置）
+packages/core/   @svc/core：api/backend/store/format/类型
+packages/ui/     @svc/ui：可复用组件与样式入口
+services/worker/ Python 执行层（svc_bridge）
+plugins/         DSH 插件（独立发布，不入安装包）
 vendor/          so-vits-svc 4.1-Stable 源码（AGPL-3.0，运行时依赖）
 scripts/         构建、质量门、打包、校验
-perf/            性能基线（入库，回归即阻断）
 （需求 / 验收 / 证据文档不入库，仅在开发机本地保留）
 ```
 
