@@ -29,6 +29,7 @@ function Step($name, [scriptblock]$body) {
 Step "tsc --noEmit" { & pnpm.cmd typecheck }
 Step "vitest" { & pnpm.cmd test -- --reporter=dot }
 Step "pytest" { & python -m pytest services/worker/tests -q }
+Step "plugin tests" { & pnpm.cmd test:plugin }
 Step "state artifacts" { & python docs/requests/intent_770b99fe990a4a0d/tools/check_state.py }
 Step "verification ledger" { & python docs/requests/intent_770b99fe990a4a0d/tools/check_verification.py }
 Step "error cases" { & python docs/requests/intent_770b99fe990a4a0d/tools/check_error_cases.py }

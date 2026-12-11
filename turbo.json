@@ -23,6 +23,10 @@
       "outputs": [],
       "inputs": ["$TURBO_DEFAULT$", "src/**", "tsconfig.json", "../../tsconfig.base.json"]
     },
+    "test": {
+      "outputs": [],
+      "inputs": ["$TURBO_DEFAULT$", "lib/**", "index.js", "tests/**"]
+    },
     "dev": {
       "cache": false,
       "persistent": true

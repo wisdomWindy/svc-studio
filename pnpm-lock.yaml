@@ -141,6 +141,8 @@ importers:
         specifier: workspace:*
         version: link:../core
 
+  plugins/svc-autopilot: {}
+
 packages:
 
   '@adobe/css-tools@4.5.0':
