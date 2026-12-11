@@ -312,6 +312,34 @@ foreach ($item in $baseFiles) {
   Write-Host ("    {0}：{1} MB" -f $item.name, [math]::Round((Get-Item $dest).Length / 1MB, 1))
 }
 
+Write-Host "==> 分离模型（MDX23C + BS-RoFormer，约 1.0 GB，随运行时一起分发）"
+$sepDir = Join-Path $out "separator"
+New-Item -ItemType Directory -Force -Path $sepDir | Out-Null
+$sepFiles = @(
+  @{ name = "MDX23C-8KFFT-InstVoc_HQ.ckpt"; minMb = 380; urls = @(
+      "https://github.com/wisdomWindy/svc-studio/releases/download/assets-separator/MDX23C-8KFFT-InstVoc_HQ.ckpt"
+    ) },
+  @{ name = "model_bs_roformer_ep_368_sdr_12.9628.ckpt"; minMb = 590; urls = @(
+      "https://hf-mirror.com/Politrees/UVR_resources/resolve/main/models/Roformer/BandSplit/model_bs_roformer_ep_368_sdr_12.9628.ckpt",
+      "https://huggingface.co/Politrees/UVR_resources/resolve/main/models/Roformer/BandSplit/model_bs_roformer_ep_368_sdr_12.9628.ckpt"
+    ) }
+)
+foreach ($item in $sepFiles) {
+  $dest = Join-Path $sepDir $item.name
+  $minBytes = $item.minMb * 1MB
+  if ((Test-Path $dest) -and ((Get-Item $dest).Length -ge $minBytes)) {
+    Write-Host ("    已存在 {0}（{1} MB）" -f $item.name, [math]::Round((Get-Item $dest).Length / 1MB, 1))
+    continue
+  }
+  $ok = $false
+  foreach ($url in $item.urls) {
+    & curl.exe -L --fail --retry 3 --retry-delay 3 -C - -o $dest $url
+    if ((Test-Path $dest) -and ((Get-Item $dest).Length -ge $minBytes)) { $ok = $true; break }
+  }
+  if (-not $ok) { throw ("分离模型下载失败：{0}" -f $item.name) }
+  Write-Host ("    {0}：{1} MB" -f $item.name, [math]::Round((Get-Item $dest).Length / 1MB, 1))
+}
+
 Write-Host "==> 自检"
 & $python -c "import torch, sys; print('python', sys.version.split()[0], 'torch', torch.__version__, 'cuda', torch.cuda.is_available()); from fairseq import checkpoint_utils; print('fairseq ok')"
 if ($LASTEXITCODE -ne 0) { throw "GPU 运行时自检失败" }

@@ -156,8 +156,12 @@ fn exe_dir() -> Option<PathBuf> {
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
 }
 
-/// 分离模型目录：<安装目录>/resources/separator
+/// 分离模型目录：优先 `<数据目录>/runtime/separator`（随运行时下载，安装包不再内置），
+/// 其次 `<安装目录>/resources/separator`（旧版安装残留/本地开发）。
 pub fn resolve_separator_dir() -> PathBuf {
+    if let Some(dir) = data_root_runtime_separator() {
+        return dir;
+    }
     if let Some(dir) = exe_dir() {
         let p = dir.join("resources").join("separator");
         if p.is_dir() {
@@ -165,6 +169,20 @@ pub fn resolve_separator_dir() -> PathBuf {
         }
     }
     PathBuf::from("resources").join("separator")
+}
+
+/// `<数据目录>/runtime/separator` 里至少有一个 .ckpt 才算可用。
+fn data_root_runtime_separator() -> Option<PathBuf> {
+    let root = crate::error::data_root().ok()?;
+    let dir = root.join("runtime").join("separator");
+    let entries = std::fs::read_dir(&dir).ok()?;
+    let has_ckpt = entries.flatten().any(|e| {
+        e.file_name()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(".ckpt")
+    });
+    has_ckpt.then_some(dir)
 }
 
 pub fn resolve_python() -> PathBuf {
