@@ -48,8 +48,20 @@ export function SettingsPage() {
   const [closeBehaviorError, setCloseBehaviorError] = useState<string | null>(null);
   const [runtimeBusy, setRuntimeBusy] = useState(false);
   const [runtimeNote, setRuntimeNote] = useState<string | null>(null);
+  const [sepBusy, setSepBusy] = useState(false);
+  const [sepNote, setSepNote] = useState<string | null>(null);
+  const [sepMissing, setSepMissing] = useState(false);
   const [donateOpen, setDonateOpen] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
+
+  // 分离模型随运行时下发；旧运行时升级后可能缺失，设置页给一个补下载入口
+  useEffect(() => {
+    if (!isTauri()) return;
+    void backend
+      .separatorModelsStatus()
+      .then((s) => setSepMissing(!s.present))
+      .catch(() => undefined);
+  }, []);
 
   // 侧边栏「支持作者」带 donate=1 进来时自动弹窗
   useEffect(() => {
@@ -137,6 +149,13 @@ export function SettingsPage() {
       setRuntimeNote("浏览器预览没有运行时安装能力。");
       return;
     }
+    if (
+      !window.confirm(
+        "重新下载运行时（约 4.6GB，含分离模型）？\n\n会替换数据目录下的 runtime/，需要几分钟；训练/推理/预处理任务请先停掉。项目和数据集不受影响。",
+      )
+    ) {
+      return;
+    }
     setRuntimeBusy(true);
     setRuntimeNote("正在下载运行时…");
     let unlisten: (() => void) | undefined;
@@ -147,7 +166,7 @@ export function SettingsPage() {
           const p = event.payload;
           if (p.stage === "done") {
             setRuntimeBusy(false);
-            setRuntimeNote("运行时已更新（含清洗模型）");
+            setRuntimeNote("运行时已更新（含分离模型）");
             unlisten?.();
           } else if (p.stage === "error") {
             setRuntimeBusy(false);
@@ -162,6 +181,40 @@ export function SettingsPage() {
     } catch (e) {
       setRuntimeBusy(false);
       setRuntimeNote(`运行时下载失败：${toErrorText(e)}`);
+      unlisten?.();
+    }
+  }
+
+  async function downloadSeparator() {
+    if (!isTauri()) return;
+    setSepBusy(true);
+    setSepNote("正在下载分离模型…");
+    let unlisten: (() => void) | undefined;
+    try {
+      unlisten = await listen<{ stage?: string; bytes?: number; total?: number; message?: string }>(
+        "separator-progress",
+        (event) => {
+          const p = event.payload;
+          if (p.stage === "done") {
+            setSepBusy(false);
+            setSepMissing(false);
+            setSepNote("分离模型已就绪");
+            unlisten?.();
+          } else if (p.stage === "error") {
+            setSepBusy(false);
+            setSepNote(`分离模型下载失败：${p.message ?? "未知原因"}`);
+            unlisten?.();
+          } else if (p.total && p.total > 0) {
+            setSepNote(
+              `正在下载分离模型… ${Math.min(100, Math.round(((p.bytes ?? 0) / p.total) * 100))}%`,
+            );
+          }
+        },
+      );
+      await backend.installSeparatorModels();
+    } catch (e) {
+      setSepNote(`分离模型下载失败：${toErrorText(e)}`);
+      setSepBusy(false);
       unlisten?.();
     }
   }
@@ -215,13 +268,22 @@ export function SettingsPage() {
               {theme === "dark" ? "切换到浅色" : "切换到深色"}
             </Button>
           </div>
-          <div className="mt-2 flex items-center justify-between border-t border-line pt-2 text-[12px]">
-            <span className="text-muted">运行时（含清洗模型）</span>
+          <div className="mt-2 flex items-center justify-between gap-2 border-t border-line pt-2 text-[12px]">
+            <span className="text-muted">运行时（含分离模型）</span>
             <Button size="sm" disabled={runtimeBusy} onClick={() => void redownloadRuntime()}>
-              {runtimeBusy ? "下载中…" : "重新下载运行时"}
+              {runtimeBusy ? "下载中…" : "重新下载运行时（约 4.6GB）"}
             </Button>
           </div>
           {runtimeNote && <p className="mt-1 text-[11px] leading-relaxed text-muted">{runtimeNote}</p>}
+          {sepMissing && (
+            <div className="mt-2 flex items-center justify-between gap-2 border-t border-line pt-2 text-[12px]">
+              <span className="text-warn">分离模型缺失（可单独补，约 1.0GB）</span>
+              <Button size="sm" disabled={sepBusy} onClick={() => void downloadSeparator()}>
+                {sepBusy ? "下载中…" : "补下载分离模型"}
+              </Button>
+            </div>
+          )}
+          {sepNote && <p className="mt-1 text-[11px] leading-relaxed text-muted">{sepNote}</p>}
         </div>
 
         <div className="rounded-lg border border-line bg-surface p-3.5">
