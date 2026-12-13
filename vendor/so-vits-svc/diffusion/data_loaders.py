@@ -132,8 +132,12 @@ class AudioDataset(Dataset):
             self.paths = f.read().splitlines()
         for name_ext in tqdm(self.paths, total=len(self.paths)):
             path_audio = name_ext
-            duration = librosa.get_duration(filename = path_audio, sr = self.sample_rate)
-            
+            # librosa 1.x 移除了 get_duration(filename=...) 参数：新 API 是 path=。
+            # 做版本兼容，避免扩散训练在数据加载阶段直接 TypeError。
+            try:
+                duration = librosa.get_duration(path = path_audio, sr = self.sample_rate)
+            except TypeError:
+                duration = librosa.get_duration(filename = path_audio, sr = self.sample_rate)
             path_f0 = name_ext + ".f0.npy"
             f0,_ = np.load(path_f0,allow_pickle=True)
             f0 = torch.from_numpy(np.array(f0,dtype=float)).float().unsqueeze(-1).to(device)
