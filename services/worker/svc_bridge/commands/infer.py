@@ -10,7 +10,9 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -204,6 +206,32 @@ def prepare_batch(
     return batch, failures
 
 
+def _latest_diffusion_model(directory: Path) -> Optional[Path]:
+    """在 logs/44k/diffusion 里找最新的 model_<step>.pt。
+
+    训练保存的是 model_6000.pt 这类带步数的文件，而推理曾经写死 model_0.pt，
+    于是即使勾了「浅扩散」，Svc 也只会打印 "No diffusion model found" 然后静默退回。
+    """
+    pat = re.compile(r"model_(\d+)\.pt$")
+    candidates = []
+    try:
+        for path in Path(directory).glob("model_*.pt"):
+            matched = pat.match(path.name)
+            if matched:
+                candidates.append((int(matched.group(1)), path))
+    except OSError:
+        return None
+    return max(candidates)[1] if candidates else None
+
+
+def _resolve_diffusion_model(configured: Optional[str]) -> Optional[Path]:
+    if configured:
+        candidate = Path(configured)
+        if candidate.is_file():
+            return candidate
+    return _latest_diffusion_model(Path("logs/44k/diffusion"))
+
+
 def _real_runner_factory(
     model_path: str,
     config_path: str,
@@ -358,6 +386,19 @@ def run_batch(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if runner is None:
+        if bool(params.get("shallowDiffusion")):
+            resolved = _resolve_diffusion_model(params.get("diffusionModelPath"))
+            if resolved is None:
+                print(
+                    "[infer] 浅扩散已勾选，但没有找到 logs/44k/diffusion/model_*.pt；"
+                    "本次退回普通推理（先训练扩散模型再勾选）",
+                    file=sys.stderr,
+                )
+                params["shallowDiffusion"] = False
+            else:
+                params["diffusionModelPath"] = str(resolved)
+                params["diffusionConfigPath"] = str(resolved.parent / "config.yaml")
+                print(f"[infer] 浅扩散模型：{resolved.name}", file=sys.stderr)
         if runner_factory is None:
             runner = _real_runner_factory(
                 model_path,
