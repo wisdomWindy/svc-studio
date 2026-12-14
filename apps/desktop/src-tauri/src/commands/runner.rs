@@ -62,6 +62,11 @@ fn persist(db: &Db, job_id: &str, event: &WorkerEvent) -> AppResult<()> {
                 0.0
             };
             db.with(|c| jobs::set_progress(c, job_id, progress, Some(*step), Some(*total)))?;
+            let progress_text = if *total > 0 {
+                format!("进度 {step}/{total}")
+            } else {
+                format!("进度 {step} 步")
+            };
             db.with(|c| {
                 jobs::append_event(
                     c,
@@ -69,7 +74,7 @@ fn persist(db: &Db, job_id: &str, event: &WorkerEvent) -> AppResult<()> {
                     &jobs::NewJobEvent {
                         level: "info",
                         code: None,
-                        message: &format!("进度 {step}/{total}"),
+                        message: &progress_text,
                         data_json: None,
                         ts: &now,
                     },

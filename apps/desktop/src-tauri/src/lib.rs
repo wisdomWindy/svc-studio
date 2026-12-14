@@ -564,6 +564,7 @@ pub fn run() {
             commands::train::train_reset,
             commands::train::train_stop,
             commands::train::train_checkpoints,
+            commands::train::train_diffusion_checkpoints,
             commands::train::train_aux,
             commands::train::gpu_busy,
             commands::models::register_model,

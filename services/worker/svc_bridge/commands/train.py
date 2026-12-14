@@ -21,6 +21,11 @@ from .. import exit_codes
 Emitter = Callable[[Dict[str, Any]], None]
 
 STEP_RE = re.compile(r"Losses:\s*\[([^\]]*)\],\s*step:\s*(\d+)")
+# 扩散训练（train_diff.py）的日志行：
+# epoch: 791 |   1/  8 | logs/44k/diffusion | batch/s: 5.51 | lr: 0.0001 | loss: 0.033 | ... | step: 6330
+DIFF_STEP_RE = re.compile(
+    r"epoch:\s*(\d+)\s*\|\s*(\d+)\s*/\s*(\d+)\b.*?loss:\s*([0-9.eE+-]+).*?step:\s*(\d+)"
+)
 EPOCH_RE = re.compile(r"Train Epoch:\s*(\d+)")
 OOM_HINTS = ("out of memory", "outofmemory")
 
@@ -116,7 +121,7 @@ def _kill_tree(proc: "subprocess.Popen[str]") -> None:
 def _parse_step(line: str) -> Optional[Dict[str, Any]]:
     match = STEP_RE.search(line)
     if not match:
-        return None
+        return _parse_diff_step(line)
     raw = match.group(1)
     losses: List[float] = []
     for token in raw.split(","):
@@ -132,6 +137,26 @@ def _parse_step(line: str) -> Optional[Dict[str, Any]]:
         "step": int(match.group(2)),
         "losses": losses,
         "lr": float(lr_match.group(1)) if lr_match else None,
+    }
+
+
+def _parse_diff_step(line: str) -> Optional[Dict[str, Any]]:
+    """解析扩散训练的日志行，返回 step / loss / epoch 信息。"""
+    match = DIFF_STEP_RE.search(line)
+    if not match:
+        return None
+    loss = float(match.group(4))
+    step = int(match.group(5))
+    if loss != loss or loss in (float("inf"), float("-inf")):
+        return {"diverged": True, "step": step, "losses": [loss]}
+    lr_match = re.search(r"lr:\s*([0-9.eE+-]+)", line)
+    return {
+        "step": step,
+        "losses": [loss],
+        "lr": float(lr_match.group(1)) if lr_match else None,
+        "epoch": int(match.group(1)),
+        "batch": int(match.group(2)),
+        "batches": int(match.group(3)),
     }
 
 
@@ -402,6 +427,7 @@ def run_train(
     )
 
     last_step = 0
+    last_progress_at = 0.0
     oom = False
     host_oom = False
     diverged = False
@@ -484,20 +510,24 @@ def run_train(
                         vram_mb = sampled
                         vram_peak = max(vram_peak, sampled)
                     last_vram_at = now_ts
-                send(
-                    {
-                        "kind": "progress",
-                        "stage": kind,
-                        "step": last_step,
-                        "total": total,
-                        "losses": parsed["losses"],
-                        "lr": parsed.get("lr"),
-                        # 遥测：界面据此算 ETA、显示显存峰值
-                        "elapsed": round(now_ts - started, 1),
-                        "vramMb": vram_mb,
-                        "vramPeakMb": vram_peak or None,
-                    }
-                )
+                is_diffusion_line = parsed.get("epoch") is not None
+                should_send = (not is_diffusion_line) or (now_ts - last_progress_at >= 5.0)
+                if should_send:
+                    last_progress_at = now_ts
+                    send(
+                        {
+                            "kind": "progress",
+                            "stage": kind,
+                            "step": last_step,
+                            "total": total,
+                            "losses": parsed["losses"],
+                            "lr": parsed.get("lr"),
+                            # 遥测：界面据此算 ETA、显示显存峰值
+                            "elapsed": round(now_ts - started, 1),
+                            "vramMb": vram_mb,
+                            "vramPeakMb": vram_peak or None,
+                        }
+                    )
                 if max_steps and last_step >= max_steps:
                     stopped_for_smoke = True
                     break

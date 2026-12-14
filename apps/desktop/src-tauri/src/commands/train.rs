@@ -92,6 +92,61 @@ pub fn train_recommend(vram_mb: Option<u64>) -> Recommend {
     for_vram(vram_mb.or_else(detect_vram_mb).unwrap_or(6 * 1024))
 }
 
+/// 扩散模型 checkpoint（logs/44k/diffusion/model_<step>.pt）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffusionCheckpointInfo {
+    pub step: u64,
+    pub bytes: u64,
+    pub modified: String,
+}
+
+/// 训练页展示「扩散模型训到第几步」；浅扩散会挑步数最大的一份。
+#[tauri::command]
+pub fn train_diffusion_checkpoints(
+    state: State<'_, AppPaths>,
+    project_id: String,
+) -> AppResult<Vec<DiffusionCheckpointInfo>> {
+    let root = project_root(&state, &project_id)?;
+    Ok(diffusion_checkpoints_in(&root.join("logs/44k/diffusion")))
+}
+
+/// 扫描目录里的 `model_<step>.pt`，按步数升序返回。
+fn diffusion_checkpoints_in(dir: &std::path::Path) -> Vec<DiffusionCheckpointInfo> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let Some(step) = name
+            .strip_prefix("model_")
+            .and_then(|rest| rest.strip_suffix(".pt"))
+            .and_then(|digits| digits.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        let meta = entry.metadata().ok();
+        out.push(DiffusionCheckpointInfo {
+            step,
+            bytes: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+            modified: meta
+                .and_then(|m| m.modified().ok())
+                .map(|t| {
+                    chrono::DateTime::<chrono::Local>::from(t)
+                        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+                })
+                .unwrap_or_default(),
+        });
+    }
+    out.sort_by_key(|item| item.step);
+    out
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckpointInfo {
@@ -1204,6 +1259,26 @@ fn pick_free_port(preferred: u16) -> u16 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn diffusion_checkpoints_are_sorted_by_step() {
+        use super::diffusion_checkpoints_in;
+
+        let dir = temp_dir("diff-ckpt");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [
+            "model_6000.pt",
+            "model_1000.pt",
+            "model_10000.pt",
+            "notes.txt",
+        ] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let items = diffusion_checkpoints_in(&dir);
+        let steps: Vec<u64> = items.iter().map(|i| i.step).collect();
+        assert_eq!(steps, vec![1000, 6000, 10000]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::{
         archive_dir, base_assets, base_pair, base_ready, base_variant_for_project, find_base_model,
         seed_base_model, train_config_rel,

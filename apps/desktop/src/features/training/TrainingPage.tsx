@@ -11,10 +11,17 @@ import { LOSS_COMPONENTS, lossComponent, parseLossComponent } from "@svc/core/lo
 import type { JobEvent } from "@svc/core/types";
 import { toErrorText } from "@svc/core/errors";
 
+interface DiffusionCheckpointInfo {
+  step: number;
+  bytes: number;
+  modified: string;
+}
+
 export function TrainingPage() {
   const project = useActiveProject();
   const [recommend, setRecommend] = useState<Recommend | null>(null);
   const [checkpoints, setCheckpoints] = useState<CheckpointInfo[]>([]);
+    const [diffusion, setDiffusion] = useState<DiffusionCheckpointInfo[]>([]);
   const [archiveBusy, setArchiveBusy] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -209,8 +216,12 @@ export function TrainingPage() {
   const refreshCheckpoints = useCallback(async () => {
     if (!project) return;
     try {
-      const list = await backend.trainCheckpoints(project.id);
+      const [list, diff] = await Promise.all([
+        backend.trainCheckpoints(project.id),
+        backend.trainDiffusionCheckpoints(project.id).catch(() => []),
+      ]);
       setCheckpoints(list);
+      setDiffusion(diff);
     } catch {
       /* 扫描失败不打断界面 */
     }
@@ -227,13 +238,21 @@ export function TrainingPage() {
     setProgress({ step: null, total: null });
     if (!project) return;
     let cancelled = false;
-    void backend
-      .trainCheckpoints(project.id)
-      .then((list) => {
-        if (!cancelled) setCheckpoints(list);
+    void Promise.all([
+      backend.trainCheckpoints(project.id),
+      backend.trainDiffusionCheckpoints(project.id).catch(() => []),
+    ])
+      .then(([list, diff]) => {
+        if (!cancelled) {
+          setCheckpoints(list);
+          setDiffusion(diff);
+        }
       })
       .catch(() => {
-        if (!cancelled) setCheckpoints([]);
+        if (!cancelled) {
+          setCheckpoints([]);
+          setDiffusion([]);
+        }
       });
     return () => {
       cancelled = true;
@@ -600,6 +619,28 @@ export function TrainingPage() {
                       </Button>
                     ))}
                   </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="mt-3 overflow-hidden rounded-lg border border-line">
+          <div className="border-b border-line bg-raised px-3 py-2 text-[12px] text-muted">
+            扩散模型（浅扩散使用步数最大的一份）
+          </div>
+          <table className="w-full text-left text-[12px]">
+            <tbody>
+              {diffusion.length === 0 && (
+                <tr>
+                  <td className="px-3 py-3 text-muted">还没有扩散模型 checkpoint</td>
+                </tr>
+              )}
+              {[...diffusion].reverse().map((item) => (
+                <tr key={item.step} className="border-t border-line/60">
+                  <td className="px-3 py-1.5 tabular">{item.step} 步</td>
+                  <td className="px-3 py-1.5 tabular text-muted">{formatBytes(item.bytes)}</td>
+                  <td className="px-3 py-1.5 text-muted">{item.modified}</td>
                 </tr>
               ))}
             </tbody>
