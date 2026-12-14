@@ -76,32 +76,40 @@ export function TrainingPage() {
     if (!project?.id) return;
     setBaseError(null);
     setBaseDl({ percent: 0 });
-    let unlisten: (() => void) | undefined;
     try {
-      unlisten = await listen<{ stage?: string; percent?: number; message?: string }>(
-        "base-model-progress",
-        (event) => {
-          const p = event.payload;
-          if (p.stage === "done") {
-            setBaseDl(null);
-            unlisten?.();
-            void backend.trainBaseInfo(project.id).then(setBaseInfo).catch(() => undefined);
-          } else if (p.stage === "error") {
-            setBaseDl(null);
-            setBaseError(p.message ?? "底模下载失败");
-            unlisten?.();
-          } else if (typeof p.percent === "number") {
-            setBaseDl({ percent: p.percent });
-          }
-        },
-      );
       await backend.downloadBaseModel(project.id);
     } catch (e) {
       setBaseDl(null);
       setBaseError(toErrorText(e));
-      unlisten?.();
     }
   }
+
+  // 底模下载在 Rust 侧后台跑；切页面回来时恢复进度并继续监听事件
+  useEffect(() => {
+    if (!project?.id) return;
+    let unlisten: (() => void) | undefined;
+    void listen<{ stage?: string; percent?: number; message?: string }>("base-model-progress", (event) => {
+      const p = event.payload;
+      if (p.stage === "done") {
+        setBaseDl(null);
+        void backend.trainBaseInfo(project.id).then(setBaseInfo).catch(() => undefined);
+      } else if (p.stage === "error") {
+        setBaseDl(null);
+        setBaseError(p.message ?? "底模下载失败");
+      } else if (typeof p.percent === "number") {
+        setBaseDl({ percent: p.percent });
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    void backend
+      .baseModelDownloadStatus()
+      .then((s) => {
+        if (s.running) setBaseDl({ percent: s.percent });
+      })
+      .catch(() => undefined);
+    return () => unlisten?.();
+  }, [project?.id]);
 
   // 底座缺失就自动下载一次；不阻塞页面，进度显示在「预训练底座」卡片里
   useEffect(() => {

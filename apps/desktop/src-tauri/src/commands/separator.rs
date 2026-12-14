@@ -86,9 +86,90 @@ pub fn separator_models_status(state: State<'_, AppPaths>) -> SeparatorStatus {
     status
 }
 
+struct SeparatorInstallState {
+    running: bool,
+    stage: String,
+    file: Option<String>,
+    bytes: u64,
+    total: u64,
+    message: Option<String>,
+}
+
+impl Default for SeparatorInstallState {
+    fn default() -> Self {
+        Self {
+            running: false,
+            stage: String::new(),
+            file: None,
+            bytes: 0,
+            total: 0,
+            message: None,
+        }
+    }
+}
+
+fn separator_state() -> &'static std::sync::Mutex<SeparatorInstallState> {
+    static STATE: std::sync::OnceLock<std::sync::Mutex<SeparatorInstallState>> =
+        std::sync::OnceLock::new();
+    STATE.get_or_init(|| std::sync::Mutex::new(SeparatorInstallState::default()))
+}
+
+fn emit_separator_progress(app: &AppHandle, payload: serde_json::Value) {
+    let stage = payload
+        .get("stage")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if let Ok(mut s) = separator_state().lock() {
+        match stage.as_str() {
+            "done" => {
+                s.running = false;
+                s.stage = "done".to_string();
+                s.bytes = s.total;
+                s.message = None;
+            }
+            "error" => {
+                s.running = false;
+                s.stage = "error".to_string();
+                s.message = payload
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+            }
+            other => {
+                s.running = true;
+                s.stage = other.to_string();
+                s.file = payload
+                    .get("file")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                s.bytes = payload.get("bytes").and_then(|v| v.as_u64()).unwrap_or(0);
+                s.total = payload.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
+            }
+        }
+    }
+    let _ = app.emit("separator-progress", payload);
+}
+
+/// 页面切回来时恢复分离模型下载进度。
+#[tauri::command]
+pub fn separator_install_status() -> serde_json::Value {
+    match separator_state().lock() {
+        Ok(s) => serde_json::json!({
+            "running": s.running,
+            "stage": s.stage,
+            "file": s.file,
+            "bytes": s.bytes,
+            "total": s.total,
+            "message": s.message,
+        }),
+        Err(_) => serde_json::json!({ "running": false, "stage": "", "bytes": 0, "total": 0 }),
+    }
+}
+
 fn emit_error(app: &AppHandle, message: impl Into<String>) {
-    let _ = app.emit(
-        "separator-progress",
+    emit_separator_progress(
+        app,
         serde_json::json!({ "stage": "error", "message": message.into() }),
     );
 }
@@ -111,8 +192,8 @@ fn fetch(app: &AppHandle, urls: &[&str], dir: &Path, file: &str, expect: u64) ->
                 break;
             }
             let got = dest.metadata().map(|m| m.len()).unwrap_or(0);
-            let _ = app.emit(
-                "separator-progress",
+            emit_separator_progress(
+                app,
                 serde_json::json!({ "stage": "downloading", "file": file, "bytes": got, "total": expect }),
             );
             std::thread::sleep(Duration::from_millis(500));
@@ -129,6 +210,9 @@ fn fetch(app: &AppHandle, urls: &[&str], dir: &Path, file: &str, expect: u64) ->
 /// 补下载缺失的分离模型到 `<数据目录>/runtime/separator`，进度走 `separator-progress`。
 #[tauri::command]
 pub async fn install_separator_models(app: AppHandle, state: State<'_, AppPaths>) -> AppResult<()> {
+    if separator_state().lock().map(|s| s.running).unwrap_or(false) {
+        return Ok(());
+    }
     let dir = separator_dir(&state.data_root);
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -136,8 +220,8 @@ pub async fn install_separator_models(app: AppHandle, state: State<'_, AppPaths>
             emit_error(&handle, format!("无法创建分离模型目录：{e}"));
             return;
         }
-        let _ = handle.emit(
-            "separator-progress",
+        emit_separator_progress(
+            &handle,
             serde_json::json!({ "stage": "downloading", "file": MDX_FILE, "bytes": 0, "total": MDX_BYTES }),
         );
         if !fetch(&handle, MDX_URLS, &dir, MDX_FILE, MDX_BYTES) {
@@ -152,8 +236,8 @@ pub async fn install_separator_models(app: AppHandle, state: State<'_, AppPaths>
             return;
         }
         let status = inspect(&dir);
-        let _ = handle.emit(
-            "separator-progress",
+        emit_separator_progress(
+            &handle,
             serde_json::json!({ "stage": "done", "bytes": status.bytes, "total": status.bytes, "present": status.present }),
         );
     });

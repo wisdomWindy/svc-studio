@@ -219,6 +219,10 @@ export const backend = {
     ),
   /** 自动下载训练底模（约 0.3–0.4 GB）；进度通过 base-model-progress 事件回传 */
   downloadBaseModel: (projectId: string) => call<void>("download_base_model", { projectId }),
+  baseModelDownloadStatus: () =>
+    call<{ running: boolean; percent: number; file?: string | null; message?: string | null }>(
+      "base_model_download_status",
+    ),
   trainDiffusionCheckpoints: (projectId: string) =>
     call<{ step: number; bytes: number; modified: string }[]>("train_diffusion_checkpoints", {
       projectId,
@@ -313,6 +317,16 @@ export const backend = {
   downloadMissingWeights: () => call<void>("download_missing_weights"),
   missingWeights: () => call<string[]>("missing_weights"),
   installRuntimeFromRelease: () => call<void>("install_runtime_from_release"),
+  /** 运行时下载是否仍在进行（切页面回来恢复进度用） */
+  runtimeInstallStatus: () =>
+    call<{
+      running: boolean;
+      stage: string;
+      percent: number;
+      code?: string | null;
+      message?: string | null;
+      cause?: string | null;
+    }>("runtime_install_status"),
   /** 分离模型（MDX23C + RoFormer）是否齐全；旧版运行时升级后可能缺失 */
   separatorModelsStatus: () =>
     call<{ present: boolean; dir: string; bytes: number; missing: string[] }>(
@@ -320,6 +334,15 @@ export const backend = {
     ),
   /** 补下载分离模型（约 1.0GB）；进度通过 separator-progress 事件回传 */
   installSeparatorModels: () => call<void>("install_separator_models"),
+  separatorInstallStatus: () =>
+    call<{
+      running: boolean;
+      stage: string;
+      file?: string | null;
+      bytes: number;
+      total: number;
+      message?: string | null;
+    }>("separator_install_status"),
   doctorCached: () =>
     call<{ trainable: boolean; blocking: string[] } | null>("doctor_cached"),
   exportDiagnostics: () =>

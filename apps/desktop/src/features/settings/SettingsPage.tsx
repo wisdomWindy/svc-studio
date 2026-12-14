@@ -64,6 +64,83 @@ export function SettingsPage() {
   }, []);
 
   // 侧边栏「支持作者」带 donate=1 进来时自动弹窗
+  // 下载任务在 Rust 侧后台跑；页面切回来时恢复进行中的状态，避免又显示「下载」按钮
+  useEffect(() => {
+    if (!isTauri()) return;
+    void backend
+      .runtimeInstallStatus()
+      .then((s) => {
+        if (s.running) {
+          setRuntimeBusy(true);
+          setRuntimeNote(`正在下载运行时… ${Math.round(s.percent ?? 0)}%`);
+        } else if (s.stage === "error" && s.message) {
+          setRuntimeNote(`运行时下载失败：${s.message}`);
+        }
+      })
+      .catch(() => undefined);
+    void backend
+      .separatorInstallStatus()
+      .then((s) => {
+        if (s.running) {
+          setSepBusy(true);
+          const total = s.total ?? 0;
+          setSepNote(
+            total > 0
+              ? `正在下载分离模型… ${Math.min(100, Math.round(((s.bytes ?? 0) / total) * 100))}%`
+              : "正在下载分离模型…",
+          );
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
+  // 下载过程中切走页面也能收到进度；回到本页时继续显示
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unRuntime: (() => void) | undefined;
+    let unSep: (() => void) | undefined;
+    void listen<{ stage?: string; percent?: number; message?: string }>("runtime-progress", (event) => {
+      const p = event.payload;
+      if (p.stage === "done") {
+        setRuntimeBusy(false);
+        setRuntimeNote("运行时已更新（含分离模型）");
+      } else if (p.stage === "error") {
+        setRuntimeBusy(false);
+        setRuntimeNote(`运行时下载失败：${p.message ?? "未知原因"}`);
+      } else if (typeof p.percent === "number") {
+        setRuntimeBusy(true);
+        setRuntimeNote(`正在下载运行时… ${Math.round(p.percent)}%`);
+      }
+    }).then((fn) => {
+      unRuntime = fn;
+    });
+    void listen<{ stage?: string; bytes?: number; total?: number; message?: string }>(
+      "separator-progress",
+      (event) => {
+        const p = event.payload;
+        if (p.stage === "done") {
+          setSepBusy(false);
+          setSepMissing(false);
+          setSepNote("分离模型已就绪");
+        } else if (p.stage === "error") {
+          setSepBusy(false);
+          setSepNote(`分离模型下载失败：${p.message ?? "未知原因"}`);
+        } else if (p.total && p.total > 0) {
+          setSepBusy(true);
+          setSepNote(
+            `正在下载分离模型… ${Math.min(100, Math.round(((p.bytes ?? 0) / p.total) * 100))}%`,
+          );
+        }
+      },
+    ).then((fn) => {
+      unSep = fn;
+    });
+    return () => {
+      unRuntime?.();
+      unSep?.();
+    };
+  }, []);
+
   useEffect(() => {
     if (searchParams.get("donate") === "1") {
       setDonateOpen(true);
@@ -158,30 +235,11 @@ export function SettingsPage() {
     }
     setRuntimeBusy(true);
     setRuntimeNote("正在下载运行时…");
-    let unlisten: (() => void) | undefined;
     try {
-      unlisten = await listen<{ stage?: string; percent?: number; message?: string }>(
-        "runtime-progress",
-        (event) => {
-          const p = event.payload;
-          if (p.stage === "done") {
-            setRuntimeBusy(false);
-            setRuntimeNote("运行时已更新（含分离模型）");
-            unlisten?.();
-          } else if (p.stage === "error") {
-            setRuntimeBusy(false);
-            setRuntimeNote(`运行时下载失败：${p.message ?? "未知原因"}`);
-            unlisten?.();
-          } else if (typeof p.percent === "number") {
-            setRuntimeNote(`正在下载运行时… ${Math.round(p.percent)}%`);
-          }
-        },
-      );
       await backend.installRuntimeFromRelease();
     } catch (e) {
       setRuntimeBusy(false);
       setRuntimeNote(`运行时下载失败：${toErrorText(e)}`);
-      unlisten?.();
     }
   }
 
@@ -189,33 +247,11 @@ export function SettingsPage() {
     if (!isTauri()) return;
     setSepBusy(true);
     setSepNote("正在下载分离模型…");
-    let unlisten: (() => void) | undefined;
     try {
-      unlisten = await listen<{ stage?: string; bytes?: number; total?: number; message?: string }>(
-        "separator-progress",
-        (event) => {
-          const p = event.payload;
-          if (p.stage === "done") {
-            setSepBusy(false);
-            setSepMissing(false);
-            setSepNote("分离模型已就绪");
-            unlisten?.();
-          } else if (p.stage === "error") {
-            setSepBusy(false);
-            setSepNote(`分离模型下载失败：${p.message ?? "未知原因"}`);
-            unlisten?.();
-          } else if (p.total && p.total > 0) {
-            setSepNote(
-              `正在下载分离模型… ${Math.min(100, Math.round(((p.bytes ?? 0) / p.total) * 100))}%`,
-            );
-          }
-        },
-      );
       await backend.installSeparatorModels();
     } catch (e) {
       setSepNote(`分离模型下载失败：${toErrorText(e)}`);
       setSepBusy(false);
-      unlisten?.();
     }
   }
 

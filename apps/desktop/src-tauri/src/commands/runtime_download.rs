@@ -155,39 +155,129 @@ fn proxy_arg() -> Option<String> {
 /// 启动后台安装任务并立即返回。
 ///
 /// 下载 3.6GB 远超 IPC 的 15 秒超时，所以命令本身只负责启动，
+/// 运行时安装的进行中状态（页面切换后回来要能恢复进度，而不是重新显示按钮）。
+struct RuntimeInstallState {
+    running: bool,
+    stage: String,
+    percent: u32,
+    code: Option<String>,
+    message: Option<String>,
+    cause: Option<String>,
+}
+
+impl Default for RuntimeInstallState {
+    fn default() -> Self {
+        Self {
+            running: false,
+            stage: String::new(),
+            percent: 0,
+            code: None,
+            message: None,
+            cause: None,
+        }
+    }
+}
+
+fn runtime_state() -> &'static std::sync::Mutex<RuntimeInstallState> {
+    static STATE: std::sync::OnceLock<std::sync::Mutex<RuntimeInstallState>> =
+        std::sync::OnceLock::new();
+    STATE.get_or_init(|| std::sync::Mutex::new(RuntimeInstallState::default()))
+}
+
+/// 统一的进度出口：同时更新全局状态并广播事件。
+fn emit_runtime_progress(app: &AppHandle, payload: serde_json::Value) {
+    let stage = payload
+        .get("stage")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let percent = payload.get("percent").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    if let Ok(mut s) = runtime_state().lock() {
+        match stage.as_str() {
+            "done" => {
+                s.running = false;
+                s.stage = "done".to_string();
+                s.percent = 100;
+                s.code = None;
+                s.message = None;
+                s.cause = None;
+            }
+            "error" => {
+                s.running = false;
+                s.stage = "error".to_string();
+                s.percent = 0;
+                s.code = payload
+                    .get("code")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                s.message = payload
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                s.cause = payload
+                    .get("cause")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+            }
+            other => {
+                s.running = true;
+                s.stage = other.to_string();
+                s.percent = percent;
+            }
+        }
+    }
+    let _ = app.emit("runtime-progress", payload);
+}
+
+/// 当前是否有运行时下载/解压在跑（页面切回来时恢复进度用）。
+#[tauri::command]
+pub fn runtime_install_status() -> serde_json::Value {
+    match runtime_state().lock() {
+        Ok(s) => serde_json::json!({
+            "running": s.running,
+            "stage": s.stage,
+            "percent": s.percent,
+            "code": s.code,
+            "message": s.message,
+            "cause": s.cause,
+        }),
+        Err(_) => serde_json::json!({ "running": false, "stage": "", "percent": 0 }),
+    }
+}
+
 /// 进度与结果通过 `runtime-progress` 事件回传（stage: done/error）。
 #[tauri::command]
 pub fn install_runtime_from_release(app: AppHandle, state: State<'_, AppPaths>) -> AppResult<()> {
+    if runtime_state().lock().map(|s| s.running).unwrap_or(false) {
+        // 已经在下载：重复点击/页面切回来再点都不要起第二个下载线程
+        return Ok(());
+    }
     let root = state.data_root.clone();
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         match install_inner(handle.clone(), root).await {
             Ok(status) => {
-                handle
-                    .emit(
-                        "runtime-progress",
-                        serde_json::json!({
-                            "stage": "done",
-                            "percent": 100,
-                            "ready": status.ready,
-                            "pythonPath": status.python_path,
-                        }),
-                    )
-                    .ok();
+                emit_runtime_progress(
+                    &handle,
+                    serde_json::json!({
+                        "stage": "done",
+                        "percent": 100,
+                        "ready": status.ready,
+                        "pythonPath": status.python_path,
+                    }),
+                );
             }
             Err(e) => {
-                handle
-                    .emit(
-                        "runtime-progress",
-                        serde_json::json!({
-                            "stage": "error",
-                            "percent": 0,
-                            "code": e.code,
-                            "message": e.message,
-                            "cause": e.cause,
-                        }),
-                    )
-                    .ok();
+                emit_runtime_progress(
+                    &handle,
+                    serde_json::json!({
+                        "stage": "error",
+                        "percent": 0,
+                        "code": e.code,
+                        "message": e.message,
+                        "cause": e.cause,
+                    }),
+                );
             }
         }
     });
@@ -201,11 +291,10 @@ async fn install_inner(
     let downloads = root.join("downloads");
     std::fs::create_dir_all(&downloads)?;
 
-    app.emit(
-        "runtime-progress",
+    emit_runtime_progress(
+        &app,
         serde_json::json!({ "stage": "manifest", "percent": 0 }),
-    )
-    .ok();
+    );
 
     // 1) 清单
     let manifest_path = downloads.join("runtime-manifest.json");
@@ -270,26 +359,24 @@ async fn install_inner(
         }
         if !ok {
             let url = format!("{}/{name}", asset_base());
-            app.emit(
-                "runtime-progress",
+            emit_runtime_progress(
+                &app,
                 serde_json::json!({
                     "stage": "download",
                     "file": name,
                     "percent": if total_mb > 0.0 { (done_mb / total_mb * 100.0).round() } else { 0.0 },
                 }),
-            )
-            .ok();
+            );
             download_part(&url, &dest, &expect_sha, name)?;
         }
         done_mb += expect_mb;
         downloaded.push(dest);
     }
 
-    app.emit(
-        "runtime-progress",
+    emit_runtime_progress(
+        &app,
         serde_json::json!({ "stage": "extract", "percent": 100 }),
-    )
-    .ok();
+    );
 
     // 3) 合并 + 校验 zip
     let zip_path = downloads.join("runtime.zip");
@@ -360,11 +447,7 @@ async fn install_inner(
     }
     std::fs::rename(&staging, &target)?;
     let python = target.join("python.exe");
-    app.emit(
-        "runtime-progress",
-        serde_json::json!({ "stage": "done", "percent": 100 }),
-    )
-    .ok();
+    emit_runtime_progress(&app, serde_json::json!({ "stage": "done", "percent": 100 }));
     if !python.is_file() {
         return Err(Box::new(AppError::new(
             "SVC-5001",

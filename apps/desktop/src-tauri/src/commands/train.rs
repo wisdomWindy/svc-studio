@@ -651,6 +651,80 @@ fn base_assets(variant: &str) -> Option<[(&'static str, &'static str, u64); 2]> 
     }
 }
 
+struct BaseModelState {
+    running: bool,
+    percent: u32,
+    file: Option<String>,
+    message: Option<String>,
+}
+
+impl Default for BaseModelState {
+    fn default() -> Self {
+        Self {
+            running: false,
+            percent: 0,
+            file: None,
+            message: None,
+        }
+    }
+}
+
+fn base_model_state() -> &'static std::sync::Mutex<BaseModelState> {
+    static STATE: std::sync::OnceLock<std::sync::Mutex<BaseModelState>> =
+        std::sync::OnceLock::new();
+    STATE.get_or_init(|| std::sync::Mutex::new(BaseModelState::default()))
+}
+
+fn emit_base_model_progress(app: &tauri::AppHandle, payload: serde_json::Value) {
+    use tauri::Emitter;
+    let stage = payload
+        .get("stage")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if let Ok(mut s) = base_model_state().lock() {
+        match stage.as_str() {
+            "done" => {
+                s.running = false;
+                s.percent = 100;
+                s.file = None;
+                s.message = None;
+            }
+            "error" => {
+                s.running = false;
+                s.message = payload
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+            }
+            other => {
+                s.running = true;
+                s.percent = payload.get("percent").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                s.file = payload
+                    .get("file")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let _ = other;
+            }
+        }
+    }
+    let _ = app.emit("base-model-progress", payload);
+}
+
+/// 训练页切回来时恢复底模下载进度。
+#[tauri::command]
+pub fn base_model_download_status() -> serde_json::Value {
+    match base_model_state().lock() {
+        Ok(s) => serde_json::json!({
+            "running": s.running,
+            "percent": s.percent,
+            "file": s.file,
+            "message": s.message,
+        }),
+        Err(_) => serde_json::json!({ "running": false, "percent": 0 }),
+    }
+}
+
 /// 下载当前项目变体所需的底模（约 0.3–0.4 GB），进度用 `base-model-progress` 回传。
 ///
 /// 和运行时下载一样走 curl（断点续传 + 重试）；下到 `<数据目录>/pretrain/sovits44k/<变体>/`。
@@ -661,7 +735,13 @@ pub fn download_base_model(
     state: State<'_, AppPaths>,
     project_id: String,
 ) -> AppResult<()> {
-    use tauri::Emitter;
+    if base_model_state()
+        .lock()
+        .map(|s| s.running)
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
 
     let root = project_root(&state, &project_id)?;
     let variant = base_variant_for_project(&root).to_string();
@@ -688,8 +768,8 @@ pub fn download_base_model(
         }
         let total: u64 = assets.iter().map(|(_, _, n)| *n).sum();
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            let _ = handle.emit(
-                "base-model-progress",
+            emit_base_model_progress(
+                &handle,
                 serde_json::json!({ "stage": "error", "message": e.to_string() }),
             );
             return;
@@ -712,8 +792,8 @@ pub fn download_base_model(
             loop {
                 let got = dest.metadata().map(|m| m.len()).unwrap_or(0);
                 let percent = ((done + got.min(expect)) * 100 / total.max(1)) as u32;
-                let _ = handle.emit(
-                    "base-model-progress",
+                emit_base_model_progress(
+                    &handle,
                     serde_json::json!({
                         "stage": "downloading",
                         "file": file,
@@ -728,8 +808,8 @@ pub fn download_base_model(
             let ok = matches!(worker.join(), Ok(Ok(true)));
             let size = dest.metadata().map(|m| m.len()).unwrap_or(0);
             if !ok || size < expect * 95 / 100 {
-                let _ = handle.emit(
-                    "base-model-progress",
+                emit_base_model_progress(
+                    &handle,
                     serde_json::json!({
                         "stage": "error",
                         "message": format!("底模下载失败：{file}（{size} / {expect} 字节）"),
@@ -739,8 +819,8 @@ pub fn download_base_model(
             }
             done += expect;
         }
-        let _ = handle.emit(
-            "base-model-progress",
+        emit_base_model_progress(
+            &handle,
             serde_json::json!({ "stage": "done", "percent": 100 }),
         );
     });
