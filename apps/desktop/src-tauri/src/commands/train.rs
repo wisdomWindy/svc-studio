@@ -651,22 +651,12 @@ fn base_assets(variant: &str) -> Option<[(&'static str, &'static str, u64); 2]> 
     }
 }
 
+#[derive(Default)]
 struct BaseModelState {
     running: bool,
     percent: u32,
     file: Option<String>,
     message: Option<String>,
-}
-
-impl Default for BaseModelState {
-    fn default() -> Self {
-        Self {
-            running: false,
-            percent: 0,
-            file: None,
-            message: None,
-        }
-    }
 }
 
 fn base_model_state() -> &'static std::sync::Mutex<BaseModelState> {

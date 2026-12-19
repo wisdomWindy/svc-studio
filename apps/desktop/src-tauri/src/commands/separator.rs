@@ -86,6 +86,7 @@ pub fn separator_models_status(state: State<'_, AppPaths>) -> SeparatorStatus {
     status
 }
 
+#[derive(Default)]
 struct SeparatorInstallState {
     running: bool,
     stage: String,
@@ -93,19 +94,6 @@ struct SeparatorInstallState {
     bytes: u64,
     total: u64,
     message: Option<String>,
-}
-
-impl Default for SeparatorInstallState {
-    fn default() -> Self {
-        Self {
-            running: false,
-            stage: String::new(),
-            file: None,
-            bytes: 0,
-            total: 0,
-            message: None,
-        }
-    }
 }
 
 fn separator_state() -> &'static std::sync::Mutex<SeparatorInstallState> {

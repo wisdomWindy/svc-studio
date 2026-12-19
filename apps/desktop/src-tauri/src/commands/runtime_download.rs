@@ -156,6 +156,7 @@ fn proxy_arg() -> Option<String> {
 ///
 /// 下载 3.6GB 远超 IPC 的 15 秒超时，所以命令本身只负责启动，
 /// 运行时安装的进行中状态（页面切换后回来要能恢复进度，而不是重新显示按钮）。
+#[derive(Default)]
 struct RuntimeInstallState {
     running: bool,
     stage: String,
@@ -163,19 +164,6 @@ struct RuntimeInstallState {
     code: Option<String>,
     message: Option<String>,
     cause: Option<String>,
-}
-
-impl Default for RuntimeInstallState {
-    fn default() -> Self {
-        Self {
-            running: false,
-            stage: String::new(),
-            percent: 0,
-            code: None,
-            message: None,
-            cause: None,
-        }
-    }
 }
 
 fn runtime_state() -> &'static std::sync::Mutex<RuntimeInstallState> {
